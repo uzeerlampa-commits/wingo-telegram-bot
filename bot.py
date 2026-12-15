@@ -63,14 +63,42 @@ async def fetch_payload(session):
         "Accept": "application/json, text/plain, */*",
         "Referer": "https://draw.ar-lottery01.com/",
     }
-    async with session.get(
-        API_URL, headers=headers, timeout=aiohttp.ClientTimeout(total=15)
-    ) as response:
-        response.raise_for_status()
-        payload = await response.json(content_type=None)
+    # The endpoint defaults to a short page (often only 10 records). Fetch
+    # pages explicitly so the 100-term calculation has 100 settled digits.
+    merged = []
+    seen = set()
+    first_payload = None
+    for page_no in range(1, 11):
+        params = {"pageNo": page_no, "pageSize": 10}
+        async with session.get(
+            API_URL, params=params, headers=headers,
+            timeout=aiohttp.ClientTimeout(total=15)
+        ) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
         if not isinstance(payload, dict):
             raise ValueError("Unexpected API response")
-        return payload
+        if first_payload is None:
+            first_payload = payload
+        page_rows = rows_from(payload)
+        if not page_rows:
+            break
+        added = 0
+        for row in page_rows:
+            key = issue_of(row) or repr(row)
+            if key not in seen:
+                seen.add(key)
+                merged.append(row)
+                added += 1
+        if added == 0 or len(page_rows) < 10:
+            break
+    if first_payload is None:
+        raise ValueError("History API returned no payload")
+    data = first_payload.setdefault("data", {})
+    if isinstance(data, dict):
+        data["list"] = merged
+    log.info("History loaded: %d unique settled rows for 100-term formula", len(merged))
+    return first_payload
 
 
 def latest_two_digits(rows):
@@ -171,10 +199,15 @@ def formula_score(rows):
 
 def make_prediction(rows):
     score = formula_score(rows)
-    if score is None or score == 0:
+    if score is None:
         live_stats["fallback"] += 1
+        log.warning("100-term formula unavailable: need 100 valid settled digits; received %d rows", len(rows))
         side = random.choice(("BIG", "SMALL"))
         method = "random-fallback"
+    elif score == 0:
+        live_stats["formula"] += 1
+        side = random.choice(("BIG", "SMALL"))
+        method = "100-term-zero-score-tiebreak"
     else:
         live_stats["formula"] += 1
         side = "BIG" if score > 0 else "SMALL"
