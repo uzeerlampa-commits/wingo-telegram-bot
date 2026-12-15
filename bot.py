@@ -106,12 +106,12 @@ def premium_prediction_message(issue, side, digit, demo=False):
     e2 = "5926940334587122131"
     e3 = "6323513352429507747"
     tag = "<b>DEMO PREDICTION</b>" if demo else "<b>KHELV PREDICTION</b>"
-    demo_line = "\\n<blockquote>🧪 DEMO ONLY — NOT A LIVE SIGNAL</blockquote>" if demo else ""
+    demo_line = "\n<blockquote>🧪 DEMO ONLY — NOT A LIVE SIGNAL</blockquote>" if demo else ""
     return (
         f'<tg-emoji emoji-id="{e1}">🎉</tg-emoji> {tag} '
-        f'<tg-emoji emoji-id="{e1}">🎉</tg-emoji>\\n'
+        f'<tg-emoji emoji-id="{e1}">🎉</tg-emoji>\n'
         f'<tg-emoji emoji-id="{e2}">🚀</tg-emoji> <b>WINGO 1 MINT</b> '
-        f'<tg-emoji emoji-id="{e2}">🚀</tg-emoji>\\n'
+        f'<tg-emoji emoji-id="{e2}">🚀</tg-emoji>\n'
         f'<tg-emoji emoji-id="{e3}">⚡</tg-emoji> <b>PERIOD {html.escape(issue[-3:])} : {side} + {digit}</b> '
         f'<tg-emoji emoji-id="{e3}">⚡</tg-emoji>'
         f'{demo_line}'
@@ -263,10 +263,10 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
 
 async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
     if not query.from_user or query.from_user.id != ADMIN_ID:
         await query.answer("Only bot admin can control demo.", show_alert=True)
         return
+    await query.answer()
     chat_id = destination_chat_id
     if not chat_id:
         await query.message.reply_text("⚠️ Pehle bot ko apne prediction group/channel mein add karo; phir demo start karo.")
