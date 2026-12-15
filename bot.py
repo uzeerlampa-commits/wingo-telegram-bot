@@ -23,6 +23,9 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "6574431448"))
 WIN_STICKER = "CAACAgUAAxkBAAEJkg9rIZFtHq57Wdr7z-T1u-mzmEOxIwACShgAAoDd6VaX7VD3ytuFdz0E"
 SCHEDULE = [(8, 30), (11, 0), (15, 0), (19, 0), (22, 0)]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+# HTTPX logs full Telegram API URLs (which contain the bot token); suppress them.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("wingo")
 
 destination_chat_id = None
@@ -515,8 +518,8 @@ async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_init(app):
-    app.create_task(schedule_loop(app))
-    app.create_task(result_monitor(app))
+    asyncio.create_task(schedule_loop(app))
+    asyncio.create_task(result_monitor(app))
 
 
 def main():
