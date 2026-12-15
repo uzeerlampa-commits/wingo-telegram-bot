@@ -239,19 +239,14 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 payload = await fetch_payload(session)
             issue = current_issue(payload)
             if not issue:
-                rows = rows_from(payload)
-                issue = issue_of(rows[0]) if rows else None
-            if not issue:
-                await context.bot.send_message(chat_id, "⚠️ Demo: API se live issue ID nahi mila; demo prediction skip ki.")
+                await context.bot.send_message(chat_id, "⚠️ Demo: API ka active/current issue ID nahi mila; last settled period ko current maan kar prediction skip ki.")
             else:
                 side = random.choice(("BIG", "SMALL"))
                 digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
                 await context.bot.send_message(
                     chat_id,
-                    "🧪 DEMO PREDICTION — NOT LIVE\n"
-                    f"⚡ PERIOD {issue[-3:]} : {side} + {digit} ⚡\n"
-                    "━━━━━━━━━━━━━━\n"
-                    "ℹ️ Demo only: no WIN/LOSS tracking, no APK broadcast."
+                    premium_prediction_message(issue, side, digit, demo=True),
+                    parse_mode="HTML"
                 )
         except asyncio.CancelledError:
             raise
