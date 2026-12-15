@@ -239,7 +239,7 @@ async def result_monitor(app):
 
 
 async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
-    """Send clearly labelled demo predictions; never affect live sessions or win counts."""
+    """Send demo predictions and reconcile each one against its settled API issue."""
     while True:
         try:
             async with aiohttp.ClientSession() as session:
@@ -247,21 +247,52 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
             rows = rows_from(payload)
             issue = prediction_issue(payload, rows)
             if not issue:
-                await context.bot.send_message(chat_id, "⚠️ Demo: active issue aur valid last settled period nahi mila; prediction skip ki.")
-            else:
-                side = random.choice(("BIG", "SMALL"))
-                digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
-                await context.bot.send_message(
-                    chat_id,
-                    premium_prediction_message(issue, side, digit, demo=True),
-                    parse_mode="HTML"
+                await context.bot.send_message(chat_id, "⚠️ Demo: active issue aur valid last settled period nahi mila; prediction skip hui.")
+                await asyncio.sleep(10)
+                continue
+
+            pair = latest_two_digits(rows)
+            side, digit = make_prediction(pair)
+            sent = await context.bot.send_message(
+                chat_id,
+                premium_prediction_message(issue, side, digit, demo=True),
+                parse_mode="HTML"
+            )
+            log.info("Demo prediction sent: issue=%s pair=%s side=%s", issue, pair, side)
+
+            # Wait for this exact issue to appear in settled API history.
+            while True:
+                await asyncio.sleep(10)
+                async with aiohttp.ClientSession() as session:
+                    settled_payload = await fetch_payload(session)
+                settled_rows = rows_from(settled_payload)
+                target = next(
+                    (row for row in settled_rows if issue_of(row) == issue),
+                    None
                 )
+                if target is None:
+                    continue
+
+                actual_digit = result_digit(target)
+                if actual_digit is None:
+                    continue
+                actual_side = "BIG" if actual_digit >= 5 else "SMALL"
+                if actual_side == side:
+                    await context.bot.send_sticker(chat_id, WIN_STICKER)
+                    log.info("DEMO WIN issue=%s predicted=%s actual=%s", issue, side, actual_side)
+                else:
+                    try:
+                        await context.bot.delete_message(chat_id, sent.message_id)
+                    except Exception:
+                        log.exception("Unable to delete demo losing prediction")
+                    log.info("DEMO LOSS issue=%s predicted=%s actual=%s", issue, side, actual_side)
+                break
+
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("Demo prediction failed")
-            await context.bot.send_message(chat_id, "⚠️ Demo API error. Demo phir bhi agle cycle mein try karega.")
-        await asyncio.sleep(60)
+            log.exception("Demo prediction/result check failed")
+            await asyncio.sleep(10)
 
 
 async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
