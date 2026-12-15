@@ -11,6 +11,7 @@ from telegram.ext import (
     Application, CommandHandler, MessageHandler, ChatMemberHandler,
     ContextTypes, filters,
 )
+from telegram.ext import CallbackQueryHandler
 
 TZ = ZoneInfo("Asia/Kolkata")
 API_URL = os.getenv(
@@ -31,6 +32,7 @@ active_session = False
 pending = None
 last_schedule_key = None
 seen_issues = set()
+demo_tasks = {}
 
 
 def rows_from(payload):
@@ -203,13 +205,72 @@ async def result_monitor(app):
             log.exception("Result monitoring failed")
 
 
+async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
+    """Send clearly labelled demo predictions; never affect live sessions or win counts."""
+    while True:
+        try:
+            async with aiohttp.ClientSession() as session:
+                payload = await fetch_payload(session)
+            issue = current_issue(payload)
+            if not issue:
+                rows = rows_from(payload)
+                issue = issue_of(rows[0]) if rows else None
+            if not issue:
+                await context.bot.send_message(chat_id, "⚠️ Demo: API se live issue ID nahi mila; demo prediction skip ki.")
+            else:
+                side = random.choice(("BIG", "SMALL"))
+                digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
+                await context.bot.send_message(
+                    chat_id,
+                    "🧪 DEMO PREDICTION — NOT LIVE\n"
+                    f"⚡ PERIOD {issue[-3:]} : {side} + {digit} ⚡\n"
+                    "━━━━━━━━━━━━━━\n"
+                    "ℹ️ Demo only: no WIN/LOSS tracking, no APK broadcast."
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Demo prediction failed")
+            await context.bot.send_message(chat_id, "⚠️ Demo API error. Demo phir bhi agle cycle mein try karega.")
+        await asyncio.sleep(60)
+
+
+async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat_id
+    if query.data == "demo_start":
+        task = demo_tasks.get(chat_id)
+        if task and not task.done():
+            await query.message.reply_text("🧪 Demo prediction already running. Band karne ke liye Stop dabao.")
+            return
+        task = context.application.create_task(demo_loop(context, chat_id))
+        demo_tasks[chat_id] = task
+        await query.message.reply_text(
+            "▶️ Demo started. Har 60 seconds mein clearly labelled sample prediction aayegi.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop Demo", callback_data="demo_stop")]])
+        )
+    elif query.data == "demo_stop":
+        task = demo_tasks.pop(chat_id, None)
+        if task and not task.done():
+            task.cancel()
+            await query.message.reply_text("⏹ Demo prediction stopped. Live scheduled sessions par koi asar nahi hua.")
+        else:
+            await query.message.reply_text("ℹ️ Koi demo prediction running nahi hai.")
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     me = await context.bot.get_me()
     add_url = f"https://t.me/{me.username}?startchannel&admin=post_messages+delete_messages"
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("➕ Add to Channel", url=add_url)]])
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("➕ Add to Channel", url=add_url)],
+        [InlineKeyboardButton("▶️ Start Demo Prediction", callback_data="demo_start"),
+         InlineKeyboardButton("⏹ Stop", callback_data="demo_stop")],
+    ])
     await update.effective_message.reply_text(
         "Welcome! Add me to your channel as an administrator with permission to post messages. "
-        "Then send your APK here as a document with its caption.",
+        "Then send your APK here as a document with its caption.\n\n"
+        "🧪 Demo mode sends sample predictions every 60 seconds. Demo results do not count toward wins.",
         reply_markup=markup,
     )
 
@@ -248,6 +309,7 @@ def main():
     token = os.environ["BOT_TOKEN"]
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop)$"))
     app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.Document.ALL, save_apk))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
