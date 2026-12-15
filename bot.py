@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import html
 import os
 import random
 from datetime import datetime, timedelta
@@ -24,7 +25,7 @@ SCHEDULE = [(8, 30), (11, 0), (15, 0), (19, 0), (22, 0)]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("wingo")
 
-channel_id = None
+destination_chat_id = None
 apk_file_id = None
 apk_caption = ""
 wins = 0
@@ -77,6 +78,7 @@ def latest_two_digits(rows):
 
 
 def current_issue(payload):
+    """Return the API's active/current issue only; never substitute the last settled history row."""
     data = payload.get("data") or {}
     candidates = [
         data.get("currentIssue"),
@@ -87,11 +89,33 @@ def current_issue(payload):
     ]
     current = data.get("current")
     if isinstance(current, dict):
-        candidates.append(current.get("issueNumber"))
+        candidates.extend([
+            current.get("issueNumber"), current.get("issue"), current.get("period")
+        ])
     for candidate in candidates:
-        if candidate:
-            return str(candidate)
+        if isinstance(candidate, dict):
+            candidate = candidate.get("issueNumber", candidate.get("issue", candidate.get("period")))
+        if candidate is not None and str(candidate).strip():
+            return str(candidate).strip()
     return None
+
+
+def premium_prediction_message(issue, side, digit, demo=False):
+    # Custom emoji IDs supplied by the admin; standard emoji remain as fallbacks.
+    e1 = "5206668477892438918"
+    e2 = "5926940334587122131"
+    e3 = "6323513352429507747"
+    tag = "<b>DEMO PREDICTION</b>" if demo else "<b>KHELV PREDICTION</b>"
+    demo_line = "\\n<blockquote>🧪 DEMO ONLY — NOT A LIVE SIGNAL</blockquote>" if demo else ""
+    return (
+        f'<tg-emoji emoji-id="{e1}">🎉</tg-emoji> {tag} '
+        f'<tg-emoji emoji-id="{e1}">🎉</tg-emoji>\\n'
+        f'<tg-emoji emoji-id="{e2}">🚀</tg-emoji> <b>WINGO 1 MINT</b> '
+        f'<tg-emoji emoji-id="{e2}">🚀</tg-emoji>\\n'
+        f'<tg-emoji emoji-id="{e3}">⚡</tg-emoji> <b>PERIOD {html.escape(issue[-3:])} : {side} + {digit}</b> '
+        f'<tg-emoji emoji-id="{e3}">⚡</tg-emoji>'
+        f'{demo_line}'
+    )
 
 
 def make_prediction(pair):
@@ -101,13 +125,6 @@ def make_prediction(pair):
     return side, digit
 
 
-def prediction_message(issue, side, digit):
-    return (
-        "✨ WINGO 1 MIN ✨\n"
-        f"⚡ PERIOD {issue[-3:]} : {side} + {digit} ⚡\n"
-        "━━━━━━━━━━━━━━\n"
-        "🔮 LIVE PREDICTION"
-    )
 
 
 async def schedule_loop(app):
@@ -132,8 +149,8 @@ async def schedule_loop(app):
                     if not issue:
                         await app.bot.send_message(
                             ADMIN_ID,
-                            "⚠️ API response mein current live issue ID nahi mila. "
-                            "Fake period number banane ke bajaye prediction skip ki."
+                            "⚠️ API response mein active/current issue ID nahi mila. " 
+                            "245 jaise last settled period ko current maan kar prediction nahi bheji."
                         )
                         active_session = False
                         continue
@@ -142,13 +159,22 @@ async def schedule_loop(app):
                         active_session = False
                         continue
                     side, digit = make_prediction(pair)
+                    if not destination_chat_id:
+                        await app.bot.send_message(ADMIN_ID, "⚠️ Prediction group/channel connect nahi hai. Bot ko target group/channel mein add karo.")
+                        active_session = False
+                        continue
+                    latest_history_issue = issue_of(rows[0]) if rows else "unknown"
+                    log.info("Issue check: active_api_issue=%s latest_history_issue=%s", issue, latest_history_issue)
                     sent = await app.bot.send_message(
-                        ADMIN_ID, prediction_message(issue, side, digit)
+                        destination_chat_id,
+                        premium_prediction_message(issue, side, digit),
+                        parse_mode="HTML"
                     )
                     pending = {
                         "issue": issue,
                         "side": side,
                         "message_id": sent.message_id,
+                        "chat_id": destination_chat_id,
                     }
                     seen_issues.add(issue)
                     log.info("Prediction sent: issue=%s pair=%s side=%s", issue, pair, side)
@@ -179,20 +205,20 @@ async def result_monitor(app):
             won = actual == pending["side"]
             if won:
                 wins += 1
-                await app.bot.send_sticker(ADMIN_ID, WIN_STICKER)
+                await app.bot.send_sticker(pending["chat_id"], WIN_STICKER)
                 log.info("WIN %s (%d/5)", pending["issue"], wins)
             else:
                 try:
-                    await app.bot.delete_message(ADMIN_ID, pending["message_id"])
+                    await app.bot.delete_message(pending["chat_id"], pending["message_id"])
                 except Exception:
                     log.exception("Unable to delete losing prediction")
                 log.info("LOSS %s", pending["issue"])
             pending = None
             if wins >= 5:
                 active_session = False
-                if channel_id and apk_file_id:
+                if destination_chat_id and apk_file_id:
                     await app.bot.send_document(
-                        channel_id, apk_file_id,
+                        destination_chat_id, apk_file_id,
                         caption=apk_caption or "🎉 Session complete — 5 wins reached!"
                     )
                     await app.bot.send_message(ADMIN_ID, "✅ 5 wins reached. APK broadcast sent; this session is closed.")
@@ -238,7 +264,13 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
 async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    chat_id = query.message.chat_id
+    if not query.from_user or query.from_user.id != ADMIN_ID:
+        await query.answer("Only bot admin can control demo.", show_alert=True)
+        return
+    chat_id = destination_chat_id
+    if not chat_id:
+        await query.message.reply_text("⚠️ Pehle bot ko apne prediction group/channel mein add karo; phir demo start karo.")
+        return
     if query.data == "demo_start":
         task = demo_tasks.get(chat_id)
         if task and not task.done():
@@ -276,16 +308,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    global channel_id
+    global destination_chat_id
     change = update.my_chat_member
-    if not change or change.chat.type != "channel":
+    if not change or change.chat.type not in ("group", "supergroup", "channel"):
         return
-    if change.new_chat_member.status == "administrator":
-        channel_id = change.chat.id
-        await context.bot.send_message(ADMIN_ID, f"✅ Channel connected: {change.chat.title}")
-    elif change.new_chat_member.status in ("left", "kicked"):
-        if channel_id == change.chat.id:
-            channel_id = None
+    status = change.new_chat_member.status
+    if status in ("member", "administrator"):
+        destination_chat_id = change.chat.id
+        await context.bot.send_message(
+            ADMIN_ID,
+            f"✅ Prediction destination connected: {change.chat.title} ({change.chat.type})"
+        )
+    elif status in ("left", "kicked"):
+        if destination_chat_id == change.chat.id:
+            destination_chat_id = None
 
 
 async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
