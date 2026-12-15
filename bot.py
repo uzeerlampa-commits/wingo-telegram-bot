@@ -116,21 +116,13 @@ def prediction_issue(payload, rows):
     return str(int(digits) + 1).zfill(len(digits))
 
 
-def premium_prediction_message(issue, side, digit, demo=False):
-    # Custom emoji IDs supplied by the admin; standard emoji remain as fallbacks.
-    e1 = "5206668477892438918"
-    e2 = "5926940334587122131"
-    e3 = "6323513352429507747"
-    tag = "<b>DEMO PREDICTION</b>" if demo else "<b>KHELV PREDICTION</b>"
-    demo_line = "\n<blockquote>🧪 DEMO ONLY — NOT A LIVE SIGNAL</blockquote>" if demo else ""
+def premium_prediction_message(issue, side, digit=None, demo=False):
+    # Real and demo use the exact same public-facing prediction layout.
     return (
-        f'<tg-emoji emoji-id="{e1}">🎉</tg-emoji> {tag} '
-        f'<tg-emoji emoji-id="{e1}">🎉</tg-emoji>\n'
-        f'<tg-emoji emoji-id="{e2}">🚀</tg-emoji> <b>WINGO 1 MINT</b> '
-        f'<tg-emoji emoji-id="{e2}">🚀</tg-emoji>\n'
-        f'<tg-emoji emoji-id="{e3}">⚡</tg-emoji> <b>PERIOD {html.escape(issue[-3:])} : {side} + {digit}</b> '
-        f'<tg-emoji emoji-id="{e3}">⚡</tg-emoji>'
-        f'{demo_line}'
+        "<b>💐 KHELVIN PREDICTION 💐</b>\n"
+        "➡️ ✈️ <b>WINGO 1 MINT</b> ✈️ ◀️\n"
+        "🟩🟩🟩🟩🟩🟩🟩\n"
+        f"⚡ <b>PERIOD {html.escape(issue[-3:])} 👉 {html.escape(side)}</b> ⚡"
     )
 
 
