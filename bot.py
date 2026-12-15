@@ -34,6 +34,7 @@ pending = None
 last_schedule_key = None
 seen_issues = set()
 demo_tasks = {}
+connected_channels = {}  # chat_id -> title
 
 
 def rows_from(payload):
@@ -148,9 +149,36 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
+# Transcribed from NUMBER TRICK CHART (3).pdf, pages 2-11.
+# Each two-digit pair maps to one or more chart outcomes.
+CHART_MAP = {
+    "24": ["BIG"], "42": ["BIG"], "53": ["BIG"], "71": ["SMALL"],
+    "28": ["BIG"], "62": ["BIG", "SMALL"], "39": ["BIG"],
+    "96": ["BIG"], "13": ["BIG"], "37": ["SMALL"], "97": ["SMALL"],
+    "50": ["BIG", "SMALL"], "46": ["SMALL"], "63": ["BIG"],
+    "35": ["SMALL"], "66": ["SMALL"], "31": ["BIG", "SMALL"],
+    "61": ["SMALL"], "87": ["BIG"], "73": ["SMALL", "BIG"],
+    "93": ["BIG", "SMALL"], "65": ["SMALL"], "99": ["BIG"],
+    "36": ["BIG"], "09": ["BIG"], "04": ["BIG"], "64": ["BIG"],
+    "82": ["SMALL"], "05": ["SMALL", "BIG"], "51": ["SMALL"],
+    "59": ["BIG"], "95": ["BIG"], "86": ["SMALL"], "47": ["BIG"],
+    "57": ["BIG"], "55": ["BIG"], "12": ["BIG"], "30": ["SMALL"],
+    "72": ["SMALL"], "81": ["BIG"], "75": ["BIG"], "10": ["SMALL", "BIG"],
+    "79": ["BIG"], "01": ["BIG", "SMALL"], "80": ["BIG"],
+    "74": ["BIG"], "48": ["SMALL"], "20": ["SMALL", "BIG"],
+    "02": ["BIG"], "03": ["SMALL"], "40": ["BIG"], "60": ["BIG"],
+    "06": ["SMALL"], "07": ["SMALL"], "70": ["SMALL"],
+}
+
+
 def make_prediction(pair):
-    # User's exact chart mapping was not present in the chat, so side is randomized for now.
-    side = random.choice(("BIG", "SMALL"))
+    outcomes = CHART_MAP.get(str(pair))
+    if outcomes:
+        side = random.choice(outcomes)
+        log.info("Chart prediction: pair=%s choices=%s selected=%s", pair, outcomes, side)
+    else:
+        side = random.choice(("BIG", "SMALL"))
+        log.info("Chart pair missing: pair=%s; random fallback selected=%s", pair, side)
     digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
     return side, digit
 
@@ -340,46 +368,57 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.answer("Only bot admin can control demo.", show_alert=True)
         return
     await query.answer()
-    chat_id = destination_chat_id
-    if not chat_id:
-        await query.message.reply_text("⚠️ Pehle bot ko apne prediction group/channel mein add karo; phir demo start karo.")
+    parts = query.data.split(":")
+    if len(parts) != 2:
+        await query.message.reply_text("⚠️ Invalid channel selection.")
         return
-    if query.data == "demo_start":
+    action, raw_chat_id = parts
+    try:
+        chat_id = int(raw_chat_id)
+    except ValueError:
+        await query.message.reply_text("⚠️ Invalid channel ID.")
+        return
+    if chat_id not in connected_channels:
+        await query.message.reply_text("⚠️ Ye channel connected list mein nahi hai. Bot ko channel mein admin add karo.")
+        return
+    if action == "demo_start":
         task = demo_tasks.get(chat_id)
         if task and not task.done():
-            await query.message.reply_text("🧪 Demo prediction already running. Band karne ke liye Stop dabao.")
+            await query.message.reply_text("🧪 Is channel mein Demo already running.")
             return
         task = context.application.create_task(demo_loop(context, chat_id))
         demo_tasks[chat_id] = task
         await query.message.reply_text(
-            "▶️ Demo started. REAL jaisa same prediction format; separate 5-win counter. 5 demo wins par saved APK send hogi and demo closes.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop Demo", callback_data="demo_stop")]])
+            f"▶️ Demo started in {connected_channels[chat_id]}. Separate 5-win counter; 5 verified wins par saved APK isi channel mein send hogi.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop Demo", callback_data=f"demo_stop:{chat_id}")]])
         )
-    elif query.data == "demo_stop":
+    elif action == "demo_stop":
         task = demo_tasks.pop(chat_id, None)
         if task and not task.done():
             task.cancel()
-            await query.message.reply_text("⏹ Demo prediction stopped. Live scheduled sessions par koi asar nahi hua.")
+            await query.message.reply_text(f"⏹ Demo stopped in {connected_channels[chat_id]}.")
         else:
-            await query.message.reply_text("ℹ️ Koi demo prediction running nahi hai.")
+            await query.message.reply_text("ℹ️ Is channel mein Demo running nahi hai.")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global destination_chat_id
-    if update.effective_chat and update.effective_chat.type in ("group", "supergroup", "channel"):
-        destination_chat_id = update.effective_chat.id
+    chat = update.effective_chat
+    if chat and chat.type in ("group", "supergroup", "channel"):
+        destination_chat_id = chat.id
+        connected_channels[chat.id] = chat.title or str(chat.id)
     me = await context.bot.get_me()
     add_url = f"https://t.me/{me.username}?startchannel&admin=post_messages+delete_messages"
-    markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ Add to Channel", url=add_url)],
-        [InlineKeyboardButton("▶️ Start Demo Prediction", callback_data="demo_start"),
-         InlineKeyboardButton("⏹ Stop", callback_data="demo_stop")],
-    ])
+    rows = [[InlineKeyboardButton("➕ Add another Channel", url=add_url)]]
+    for chat_id, title in list(connected_channels.items()):
+        rows.append([InlineKeyboardButton(f"🧪 Demo: {title[:35]}", callback_data=f"demo_start:{chat_id}"),
+                     InlineKeyboardButton("⏹ Stop", callback_data=f"demo_stop:{chat_id}")])
     await update.effective_message.reply_text(
-        "Welcome! Add me to your channel as an administrator with permission to post messages. "
-        "Then send your APK here as a document with its caption.\n\n"
-        "🧪 Demo uses the same prediction format as REAL, with a separate 5-win counter. Five demo wins send the saved APK and close the demo session. Demo wins never count toward REAL.",
-        reply_markup=markup,
+        "KHELV WIN — Channel Control\n\n"
+        "Connected channels neeche list mein hain. Jis channel ke naam ke Demo button ko tap karoge, demo usi channel mein chalega. "
+        "Har channel ka alag 5-win demo counter hai. 5 verified wins par saved APK usi channel mein send hogi.\n\n"
+        "APK save karne ke liye yahin APK document bhejo. Bot ko har channel mein admin permissions ke saath add karo.",
+        reply_markup=InlineKeyboardMarkup(rows),
     )
 
 
@@ -391,13 +430,18 @@ async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     status = change.new_chat_member.status
     if status in ("member", "administrator"):
         destination_chat_id = change.chat.id
+        connected_channels[change.chat.id] = change.chat.title or str(change.chat.id)
         await context.bot.send_message(
             ADMIN_ID,
             f"✅ Prediction destination connected: {change.chat.title} ({change.chat.type})"
         )
     elif status in ("left", "kicked"):
+        connected_channels.pop(change.chat.id, None)
+        task = demo_tasks.pop(change.chat.id, None)
+        if task and not task.done():
+            task.cancel()
         if destination_chat_id == change.chat.id:
-            destination_chat_id = None
+            destination_chat_id = next(iter(connected_channels), None)
 
 
 async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -421,7 +465,7 @@ def main():
     token = os.environ["BOT_TOKEN"]
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop)$"))
+    app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop):-?\\d+$"))
     app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.Document.ALL, save_apk))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
