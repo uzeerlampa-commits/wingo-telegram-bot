@@ -78,7 +78,7 @@ def latest_two_digits(rows):
 
 
 def current_issue(payload):
-    """Return the API's active/current issue only; never substitute the last settled history row."""
+    """Return the API's active/current issue when supplied."""
     data = payload.get("data") or {}
     candidates = [
         data.get("currentIssue"),
@@ -98,6 +98,22 @@ def current_issue(payload):
         if candidate is not None and str(candidate).strip():
             return str(candidate).strip()
     return None
+
+
+def prediction_issue(payload, rows):
+    """Use active issue; otherwise predict the next issue after newest settled history."""
+    active = current_issue(payload)
+    if active:
+        return active
+    settled = issue_of(rows[0]) if rows else None
+    if not settled:
+        return None
+    digits = str(settled).strip()
+    if not digits.isdigit():
+        log.warning("Cannot increment non-numeric settled issue: %r", settled)
+        return None
+    # Preserve the full issue format (e.g. ...244 -> ...245).
+    return str(int(digits) + 1).zfill(len(digits))
 
 
 def premium_prediction_message(issue, side, digit, demo=False):
@@ -145,12 +161,11 @@ async def schedule_loop(app):
                         payload = await fetch_payload(session)
                     rows = rows_from(payload)
                     pair = latest_two_digits(rows)
-                    issue = current_issue(payload)
+                    issue = prediction_issue(payload, rows)
                     if not issue:
                         await app.bot.send_message(
                             ADMIN_ID,
-                            "⚠️ API response mein active/current issue ID nahi mila. " 
-                            "245 jaise last settled period ko current maan kar prediction nahi bheji."
+                            "⚠️ API mein active issue aur valid last settled period dono nahi mile. Prediction skip hui."
                         )
                         active_session = False
                         continue
@@ -237,9 +252,10 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
         try:
             async with aiohttp.ClientSession() as session:
                 payload = await fetch_payload(session)
-            issue = current_issue(payload)
+            rows = rows_from(payload)
+            issue = prediction_issue(payload, rows)
             if not issue:
-                await context.bot.send_message(chat_id, "⚠️ Demo: API ka active/current issue ID nahi mila; last settled period ko current maan kar prediction skip ki.")
+                await context.bot.send_message(chat_id, "⚠️ Demo: active issue aur valid last settled period nahi mila; prediction skip ki.")
             else:
                 side = random.choice(("BIG", "SMALL"))
                 digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
