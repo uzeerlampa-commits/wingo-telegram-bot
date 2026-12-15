@@ -180,19 +180,18 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# KHELVIN experimental 100-term calculation.
-# Uses the latest 100 settled result digits; this is an unvalidated heuristic,
-# not a proven way to predict independent lottery outcomes.
-FORMULA_TERMS = tuple((((i * 37) % 101) - 50) for i in range(1, 101))
+# KHELVIN experimental 10-term calculation.
+# Uses the latest 10 settled result digits; experimental, not a proven predictor.
+FORMULA_TERMS = (7, -3, 5, 2, -9, 4, 8, -6, 1, -5)
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "formula": 0, "fallback": 0}
 
 
 def formula_score(rows):
-    digits = [result_digit(row) for row in rows[:100]]
-    if len(digits) < 100 or any(d is None for d in digits):
+    digits = [result_digit(row) for row in rows[:10]]
+    if len(digits) < 10 or any(d is None for d in digits):
         return None
-    # Exactly 100 terms: c1*(d1-4.5) + ... + c100*(d100-4.5).
+    # Exactly 10 terms: c1*(d1-4.5) + ... + c10*(d10-4.5).
     return sum(weight * (digit - 4.5)
                for weight, digit in zip(FORMULA_TERMS, digits))
 
@@ -201,28 +200,28 @@ def make_prediction(rows):
     score = formula_score(rows)
     if score is None:
         live_stats["fallback"] += 1
-        log.warning("100-term formula unavailable: need 100 valid settled digits; received %d rows", len(rows))
+        log.warning("10-term formula unavailable: need 10 valid settled digits; received %d rows", len(rows))
         side = random.choice(("BIG", "SMALL"))
         method = "random-fallback"
     elif score == 0:
         live_stats["formula"] += 1
         side = random.choice(("BIG", "SMALL"))
-        method = "100-term-zero-score-tiebreak"
+        method = "10-term-zero-score-tiebreak"
     else:
         live_stats["formula"] += 1
         side = "BIG" if score > 0 else "SMALL"
-        method = "100-term-formula"
+        method = "10-term-formula"
     digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
     log.info("Prediction method=%s score=%s side=%s", method, score, side)
     return side, digit
 
 
 def backtest_history(rows):
-    # For each historical target, only use the 100 results before it.
+    # For each historical target, only use the 10 settled results before it.
     history = list(reversed(rows))
     tested = hits = 0
-    for i in range(100, len(history)):
-        window = list(reversed(history[i-100:i]))
+    for i in range(10, len(history)):
+        window = list(reversed(history[i-10:i]))
         actual_digit = result_digit(history[i])
         score = formula_score(window)
         if actual_digit is None or score is None or score == 0:
@@ -242,7 +241,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload = await fetch_payload(session)
         result = backtest_history(rows_from(payload))
         await update.effective_message.reply_text(
-            "📊 KHELV WIN — 100-TERM FORMULA REPORT\n"
+            "📊 KHELV WIN — 10-TERM FORMULA REPORT\n"
             f"Historical backtest samples: {result['samples']}\n"
             f"Formula historical hit rate: {result['accuracy']:.1f}%\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
