@@ -116,13 +116,35 @@ def prediction_issue(payload, rows):
     return str(int(digits) + 1).zfill(len(digits))
 
 
+PREMIUM_EMOJI_IDS = [
+    "5206668477892438918", "5926940334587122131",
+    "6323513352429507747", "6323128755288020089",
+    "6323605131585656386", "6323091200093984074",
+    "6323559626407155077", "6323610066503078372",
+    "6323275724773921528", "6323195705238229940",
+    "5217902162423592635", "5217629543669446971",
+    "5217923740339288459", "5220086930682688906",
+    "5217671372355940826", "5217725231245835160",
+    "5217906831053041314", "5217961707850183947",
+    "5436326529602696436", "5803150490829067186",
+    "6102879254641382280", "6158862632926319619",
+]
+
+
 def premium_prediction_message(issue, side, digit=None, demo=False):
-    # Real and demo use the exact same public-facing prediction layout.
+    # Same premium KHELV WIN layout for REAL and DEMO.
+    def em(index, fallback="✨"):
+        emoji_id = PREMIUM_EMOJI_IDS[index]
+        return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
+
     return (
-        "<b>💐 KHELVIN PREDICTION 💐</b>\n"
-        "➡️ ✈️ <b>WINGO 1 MINT</b> ✈️ ◀️\n"
-        "🟩🟩🟩🟩🟩🟩🟩\n"
-        f"⚡ <b>PERIOD {html.escape(issue[-3:])} 👉 {html.escape(side)}</b> ⚡"
+        f"{em(0, '🎉')} <b>KHELV WIN</b> {em(1, '🎉')}\n"
+        f"{em(2, '🌟')}{em(3, '✨')} <b>WINGO 1 MINT</b> {em(4, '✨')}{em(5, '🌟')}\n"
+        f"{em(6, '💫')}{em(7, '🌿')}{em(8, '🌿')}{em(9, '💫')}\n"
+        f"{em(10, '⚡')} <b>PERIOD {html.escape(issue[-3:])} : {html.escape(side)}</b> {em(11, '⚡')}\n"
+        f"{em(12, '✨')}{em(13, '🌟')}{em(14, '💎')}{em(15, '💎')}"
+        f"{em(16, '🌟')}{em(17, '✨')}{em(18, '💫')}{em(19, '🌿')}"
+        f"{em(20, '🌿')}{em(21, '💫')}"
     )
 
 
