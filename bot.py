@@ -152,69 +152,53 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# Transcribed from NUMBER TRICK CHART (3).pdf, pages 2-11.
-# Pair = two consecutive settled result digits. Repeated pairs retain all
-# distinct outcomes shown in the chart; dual outcomes are randomly selected.
-CHART_MAP = {
-    "24": ["BIG"], "42": ["BIG"], "53": ["BIG"], "71": ["SMALL", "BIG"],
-    "28": ["BIG"], "62": ["BIG", "SMALL"], "39": ["BIG"], "96": ["BIG"],
-    "13": ["BIG"], "37": ["SMALL"], "97": ["SMALL"], "50": ["BIG", "SMALL"],
-    "46": ["SMALL"], "63": ["BIG"], "35": ["SMALL"], "61": ["BIG"],
-    "81": ["BIG"], "73": ["SMALL", "BIG"], "93": ["BIG", "SMALL"],
-    "65": ["SMALL"], "31": ["BIG"], "99": ["BIG"], "66": ["SMALL"],
-    "36": ["BIG"], "09": ["BIG"], "04": ["BIG"], "64": ["BIG"],
-    "82": ["BIG"], "05": ["SMALL", "BIG"], "51": ["SMALL"], "59": ["BIG"],
-    "95": ["BIG"], "86": ["SMALL"], "47": ["BIG"], "57": ["BIG"],
-    "55": ["BIG"], "12": ["BIG"], "30": ["SMALL"], "72": ["SMALL"],
-    "75": ["BIG"], "10": ["SMALL", "BIG"], "79": ["BIG"], "01": ["BIG", "SMALL"],
-    "80": ["BIG"], "74": ["BIG"], "48": ["SMALL"], "02": ["BIG"],
-    "20": ["SMALL", "BIG"], "03": ["SMALL"], "40": ["BIG"], "60": ["BIG"],
-    "06": ["SMALL"], "07": ["SMALL"], "70": ["SMALL"],
-}
-
+# KHELVIN experimental 100-term calculation.
+# Uses the latest 100 settled result digits; this is an unvalidated heuristic,
+# not a proven way to predict independent lottery outcomes.
+FORMULA_TERMS = tuple((((i * 37) % 101) - 50) for i in range(1, 101))
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
-              "chart": 0, "fallback": 0}
+              "formula": 0, "fallback": 0}
 
 
-def make_prediction(pair):
-    outcomes = CHART_MAP.get(str(pair))
-    if outcomes:
-        live_stats["chart"] += 1
-        side = random.choice(outcomes)
-        log.info("Chart prediction: pair=%s choices=%s selected=%s", pair, outcomes, side)
-    else:
+def formula_score(rows):
+    digits = [result_digit(row) for row in rows[:100]]
+    if len(digits) < 100 or any(d is None for d in digits):
+        return None
+    # Exactly 100 terms: c1*(d1-4.5) + ... + c100*(d100-4.5).
+    return sum(weight * (digit - 4.5)
+               for weight, digit in zip(FORMULA_TERMS, digits))
+
+
+def make_prediction(rows):
+    score = formula_score(rows)
+    if score is None or score == 0:
         live_stats["fallback"] += 1
         side = random.choice(("BIG", "SMALL"))
-        log.info("Chart pair missing: pair=%s; random fallback selected=%s", pair, side)
+        method = "random-fallback"
+    else:
+        live_stats["formula"] += 1
+        side = "BIG" if score > 0 else "SMALL"
+        method = "100-term-formula"
     digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
+    log.info("Prediction method=%s score=%s side=%s", method, score, side)
     return side, digit
 
 
 def backtest_history(rows):
-    # API rows arrive newest-first; reverse to chronological order.
+    # For each historical target, only use the 100 results before it.
     history = list(reversed(rows))
-    total = covered = compatible = 0
-    expected_hits = 0.0
-    for i in range(2, len(history)):
-        d1, d2, actual_digit = (
-            result_digit(history[i-2]), result_digit(history[i-1]), result_digit(history[i])
-        )
-        if d1 is None or d2 is None or actual_digit is None:
+    tested = hits = 0
+    for i in range(100, len(history)):
+        window = list(reversed(history[i-100:i]))
+        actual_digit = result_digit(history[i])
+        score = formula_score(window)
+        if actual_digit is None or score is None or score == 0:
             continue
-        outcomes = CHART_MAP.get(f"{d1}{d2}")
-        if not outcomes:
-            continue
-        total += 1
-        covered += 1
+        predicted = "BIG" if score > 0 else "SMALL"
         actual = "BIG" if actual_digit >= 5 else "SMALL"
-        if actual in outcomes:
-            compatible += 1
-            expected_hits += 1.0 / len(outcomes)
-    accuracy = (expected_hits / total * 100) if total else 0.0
-    compatibility = (compatible / total * 100) if total else 0.0
-    coverage = (covered / max(1, len(history)-2) * 100) if len(history) > 2 else 0.0
-    return {"samples": total, "coverage": coverage, "expected_accuracy": accuracy,
-            "compatible_rate": compatibility}
+        tested += 1
+        hits += int(predicted == actual)
+    return {"samples": tested, "accuracy": (hits / tested * 100) if tested else 0.0}
 
 
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -223,21 +207,18 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         async with aiohttp.ClientSession() as session:
             payload = await fetch_payload(session)
-        rows = rows_from(payload)
-        result = backtest_history(rows)
+        result = backtest_history(rows_from(payload))
         await update.effective_message.reply_text(
-            "📊 KHELV WIN — CHART REPORT\\n"
-            f"Historical samples: {result['samples']}\\n"
-            f"Chart coverage: {result['coverage']:.1f}%\\n"
-            f"Expected chart hit rate: {result['expected_accuracy']:.1f}%\\n"
-            f"Outcome compatibility: {result['compatible_rate']:.1f}%\\n\\n"
+            "📊 KHELV WIN — 100-TERM FORMULA REPORT\\n"
+            f"Historical backtest samples: {result['samples']}\\n"
+            f"Formula historical hit rate: {result['accuracy']:.1f}%\\n\\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\\n"
-            f"Chart pairs: {live_stats['chart']} | Random fallback: {live_stats['fallback']}\\n\\n"
-            "Note: report sirf API history ke available samples par based hai; ye future result guarantee nahi karta."
+            f"Formula predictions: {live_stats['formula']} | Random fallback: {live_stats['fallback']}\\n\\n"
+            "Experimental calculation only. Past results do not guarantee future outcomes."
         )
     except Exception as exc:
-        log.exception("Backtest/stats failed")
+        log.exception("Formula backtest/stats failed")
         await update.effective_message.reply_text(f"⚠️ Stats fetch failed: {exc}")
 
 
@@ -272,7 +253,7 @@ async def schedule_loop(app):
                         await app.bot.send_message(ADMIN_ID, "⚠️ Is live issue par prediction pehle hi process ho chuki hai.")
                         active_session = False
                         continue
-                    side, digit = make_prediction(pair)
+                    side, digit = make_prediction(rows)
                     if not destination_chat_id:
                         await app.bot.send_message(ADMIN_ID, "⚠️ Prediction group/channel connect nahi hai. Bot ko target group/channel mein add karo.")
                         active_session = False
@@ -291,7 +272,7 @@ async def schedule_loop(app):
                         "chat_id": destination_chat_id,
                     }
                     seen_issues.add(issue)
-                    log.info("Prediction sent: issue=%s pair=%s side=%s", issue, pair, side)
+                    log.info("Prediction sent: issue=%s method=100-term-or-fallback side=%s", issue, side)
                 except Exception:
                     log.exception("Scheduled prediction failed")
                     active_session = False
@@ -362,13 +343,13 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 continue
 
             pair = latest_two_digits(rows)
-            side, digit = make_prediction(pair)
+            side, digit = make_prediction(rows)
             sent = await context.bot.send_message(
                 chat_id,
                 premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-            log.info("Demo prediction sent: issue=%s pair=%s side=%s", issue, pair, side)
+            log.info("Demo prediction sent: issue=%s method=100-term-or-fallback side=%s", issue, side)
 
             # Wait for this exact issue to appear in settled API history.
             while True:
