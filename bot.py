@@ -150,38 +150,92 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
 
 
 # Transcribed from NUMBER TRICK CHART (3).pdf, pages 2-11.
-# Each two-digit pair maps to one or more chart outcomes.
+# Pair = two consecutive settled result digits. Repeated pairs retain all
+# distinct outcomes shown in the chart; dual outcomes are randomly selected.
 CHART_MAP = {
-    "24": ["BIG"], "42": ["BIG"], "53": ["BIG"], "71": ["SMALL"],
-    "28": ["BIG"], "62": ["BIG", "SMALL"], "39": ["BIG"],
-    "96": ["BIG"], "13": ["BIG"], "37": ["SMALL"], "97": ["SMALL"],
-    "50": ["BIG", "SMALL"], "46": ["SMALL"], "63": ["BIG"],
-    "35": ["SMALL"], "66": ["SMALL"], "31": ["BIG", "SMALL"],
-    "61": ["SMALL"], "87": ["BIG"], "73": ["SMALL", "BIG"],
-    "93": ["BIG", "SMALL"], "65": ["SMALL"], "99": ["BIG"],
+    "24": ["BIG"], "42": ["BIG"], "53": ["BIG"], "71": ["SMALL", "BIG"],
+    "28": ["BIG"], "62": ["BIG", "SMALL"], "39": ["BIG"], "96": ["BIG"],
+    "13": ["BIG"], "37": ["SMALL"], "97": ["SMALL"], "50": ["BIG", "SMALL"],
+    "46": ["SMALL"], "63": ["BIG"], "35": ["SMALL"], "61": ["BIG"],
+    "81": ["BIG"], "73": ["SMALL", "BIG"], "93": ["BIG", "SMALL"],
+    "65": ["SMALL"], "31": ["BIG"], "99": ["BIG"], "66": ["SMALL"],
     "36": ["BIG"], "09": ["BIG"], "04": ["BIG"], "64": ["BIG"],
-    "82": ["SMALL"], "05": ["SMALL", "BIG"], "51": ["SMALL"],
-    "59": ["BIG"], "95": ["BIG"], "86": ["SMALL"], "47": ["BIG"],
-    "57": ["BIG"], "55": ["BIG"], "12": ["BIG"], "30": ["SMALL"],
-    "72": ["SMALL"], "81": ["BIG"], "75": ["BIG"], "10": ["SMALL", "BIG"],
-    "79": ["BIG"], "01": ["BIG", "SMALL"], "80": ["BIG"],
-    "74": ["BIG"], "48": ["SMALL"], "20": ["SMALL", "BIG"],
-    "02": ["BIG"], "03": ["SMALL"], "40": ["BIG"], "60": ["BIG"],
+    "82": ["BIG"], "05": ["SMALL", "BIG"], "51": ["SMALL"], "59": ["BIG"],
+    "95": ["BIG"], "86": ["SMALL"], "47": ["BIG"], "57": ["BIG"],
+    "55": ["BIG"], "12": ["BIG"], "30": ["SMALL"], "72": ["SMALL"],
+    "75": ["BIG"], "10": ["SMALL", "BIG"], "79": ["BIG"], "01": ["BIG", "SMALL"],
+    "80": ["BIG"], "74": ["BIG"], "48": ["SMALL"], "02": ["BIG"],
+    "20": ["SMALL", "BIG"], "03": ["SMALL"], "40": ["BIG"], "60": ["BIG"],
     "06": ["SMALL"], "07": ["SMALL"], "70": ["SMALL"],
 }
+
+live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
+              "chart": 0, "fallback": 0}
 
 
 def make_prediction(pair):
     outcomes = CHART_MAP.get(str(pair))
     if outcomes:
+        live_stats["chart"] += 1
         side = random.choice(outcomes)
         log.info("Chart prediction: pair=%s choices=%s selected=%s", pair, outcomes, side)
     else:
+        live_stats["fallback"] += 1
         side = random.choice(("BIG", "SMALL"))
         log.info("Chart pair missing: pair=%s; random fallback selected=%s", pair, side)
     digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
     return side, digit
 
+
+def backtest_history(rows):
+    # API rows arrive newest-first; reverse to chronological order.
+    history = list(reversed(rows))
+    total = covered = compatible = 0
+    expected_hits = 0.0
+    for i in range(2, len(history)):
+        d1, d2, actual_digit = (
+            result_digit(history[i-2]), result_digit(history[i-1]), result_digit(history[i])
+        )
+        if d1 is None or d2 is None or actual_digit is None:
+            continue
+        outcomes = CHART_MAP.get(f"{d1}{d2}")
+        if not outcomes:
+            continue
+        total += 1
+        covered += 1
+        actual = "BIG" if actual_digit >= 5 else "SMALL"
+        if actual in outcomes:
+            compatible += 1
+            expected_hits += 1.0 / len(outcomes)
+    accuracy = (expected_hits / total * 100) if total else 0.0
+    compatibility = (compatible / total * 100) if total else 0.0
+    coverage = (covered / max(1, len(history)-2) * 100) if len(history) > 2 else 0.0
+    return {"samples": total, "coverage": coverage, "expected_accuracy": accuracy,
+            "compatible_rate": compatibility}
+
+
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        return
+    try:
+        async with aiohttp.ClientSession() as session:
+            payload = await fetch_payload(session)
+        rows = rows_from(payload)
+        result = backtest_history(rows)
+        await update.effective_message.reply_text(
+            "📊 KHELV WIN — CHART REPORT\\n"
+            f"Historical samples: {result['samples']}\\n"
+            f"Chart coverage: {result['coverage']:.1f}%\\n"
+            f"Expected chart hit rate: {result['expected_accuracy']:.1f}%\\n"
+            f"Outcome compatibility: {result['compatible_rate']:.1f}%\\n\\n"
+            f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\\n"
+            f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\\n"
+            f"Chart pairs: {live_stats['chart']} | Random fallback: {live_stats['fallback']}\\n\\n"
+            "Note: report sirf API history ke available samples par based hai; ye future result guarantee nahi karta."
+        )
+    except Exception as exc:
+        log.exception("Backtest/stats failed")
+        await update.effective_message.reply_text(f"⚠️ Stats fetch failed: {exc}")
 
 
 
@@ -263,12 +317,14 @@ async def result_monitor(app):
             if won:
                 wins += 1
                 await app.bot.send_sticker(pending["chat_id"], WIN_STICKER)
+                live_stats["real_win"] += 1
                 log.info("WIN %s (%d/5)", pending["issue"], wins)
             else:
                 try:
                     await app.bot.delete_message(pending["chat_id"], pending["message_id"])
                 except Exception:
                     log.exception("Unable to delete losing prediction")
+                live_stats["real_loss"] += 1
                 log.info("LOSS %s", pending["issue"])
             pending = None
             if wins >= 5:
@@ -330,6 +386,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 actual_side = "BIG" if actual_digit >= 5 else "SMALL"
                 if actual_side == side:
                     demo_wins += 1
+                    live_stats["demo_win"] += 1
                     await context.bot.send_sticker(chat_id, WIN_STICKER)
                     log.info("DEMO WIN issue=%s predicted=%s actual=%s (%d/5)", issue, side, actual_side, demo_wins)
                 else:
@@ -337,6 +394,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                         await context.bot.delete_message(chat_id, sent.message_id)
                     except Exception:
                         log.exception("Unable to delete demo losing prediction")
+                    live_stats["demo_loss"] += 1
                     log.info("DEMO LOSS issue=%s predicted=%s actual=%s (%d/5)", issue, side, actual_side, demo_wins)
                 if demo_wins >= 5:
                     if apk_file_id:
@@ -465,6 +523,7 @@ def main():
     token = os.environ["BOT_TOKEN"]
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("stats", stats_command))
     app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop):-?\d+$"))
     app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.Document.ALL, save_apk))
