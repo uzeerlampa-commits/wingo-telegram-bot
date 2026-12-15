@@ -209,12 +209,12 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload = await fetch_payload(session)
         result = backtest_history(rows_from(payload))
         await update.effective_message.reply_text(
-            "📊 KHELV WIN — 100-TERM FORMULA REPORT\\n"
-            f"Historical backtest samples: {result['samples']}\\n"
-            f"Formula historical hit rate: {result['accuracy']:.1f}%\\n\\n"
-            f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\\n"
-            f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\\n"
-            f"Formula predictions: {live_stats['formula']} | Random fallback: {live_stats['fallback']}\\n\\n"
+            "📊 KHELV WIN — 100-TERM FORMULA REPORT\n"
+            f"Historical backtest samples: {result['samples']}\n"
+            f"Formula historical hit rate: {result['accuracy']:.1f}%\n\n"
+            f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
+            f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
+            f"Formula predictions: {live_stats['formula']} | Random fallback: {live_stats['fallback']}\n\n"
             "Experimental calculation only. Past results do not guarantee future outcomes."
         )
     except Exception as exc:
