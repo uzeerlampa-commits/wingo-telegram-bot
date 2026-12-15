@@ -287,6 +287,9 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global destination_chat_id
+    if update.effective_chat and update.effective_chat.type in ("group", "supergroup", "channel"):
+        destination_chat_id = update.effective_chat.id
     me = await context.bot.get_me()
     add_url = f"https://t.me/{me.username}?startchannel&admin=post_messages+delete_messages"
     markup = InlineKeyboardMarkup([
