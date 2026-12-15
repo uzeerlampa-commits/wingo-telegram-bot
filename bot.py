@@ -239,7 +239,8 @@ async def result_monitor(app):
 
 
 async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
-    """Send demo predictions and reconcile each one against its settled API issue."""
+    """Run an independent demo session; five demo wins send the saved APK."""
+    demo_wins = 0
     while True:
         try:
             async with aiohttp.ClientSession() as session:
@@ -278,14 +279,30 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                     continue
                 actual_side = "BIG" if actual_digit >= 5 else "SMALL"
                 if actual_side == side:
+                    demo_wins += 1
                     await context.bot.send_sticker(chat_id, WIN_STICKER)
-                    log.info("DEMO WIN issue=%s predicted=%s actual=%s", issue, side, actual_side)
+                    log.info("DEMO WIN issue=%s predicted=%s actual=%s (%d/5)", issue, side, actual_side, demo_wins)
                 else:
                     try:
                         await context.bot.delete_message(chat_id, sent.message_id)
                     except Exception:
                         log.exception("Unable to delete demo losing prediction")
-                    log.info("DEMO LOSS issue=%s predicted=%s actual=%s", issue, side, actual_side)
+                    log.info("DEMO LOSS issue=%s predicted=%s actual=%s (%d/5)", issue, side, actual_side, demo_wins)
+                if demo_wins >= 5:
+                    if apk_file_id:
+                        await context.bot.send_document(
+                            chat_id, apk_file_id,
+                            caption=apk_caption or "🎉 Demo session complete — 5 wins reached!"
+                        )
+                        await context.bot.send_message(
+                            ADMIN_ID, "✅ DEMO: 5 wins reached. APK sent; demo session closed."
+                        )
+                    else:
+                        await context.bot.send_message(
+                            ADMIN_ID, "✅ DEMO: 5 wins reached, but no APK is saved. Send the APK document to the bot, then start Demo again."
+                        )
+                    log.info("DEMO SESSION CLOSED after 5 wins")
+                    return
                 break
 
         except asyncio.CancelledError:
@@ -313,7 +330,7 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         task = context.application.create_task(demo_loop(context, chat_id))
         demo_tasks[chat_id] = task
         await query.message.reply_text(
-            "▶️ Demo started. Har 60 seconds mein clearly labelled sample prediction aayegi.",
+            "▶️ Demo started. REAL jaisa same prediction format; separate 5-win counter. 5 demo wins par saved APK send hogi and demo closes.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop Demo", callback_data="demo_stop")]])
         )
     elif query.data == "demo_stop":
@@ -339,7 +356,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "Welcome! Add me to your channel as an administrator with permission to post messages. "
         "Then send your APK here as a document with its caption.\n\n"
-        "🧪 Demo mode sends sample predictions every 60 seconds. Demo results do not count toward wins.",
+        "🧪 Demo uses the same prediction format as REAL, with a separate 5-win counter. Five demo wins send the saved APK and close the demo session. Demo wins never count toward REAL.",
         reply_markup=markup,
     )
 
