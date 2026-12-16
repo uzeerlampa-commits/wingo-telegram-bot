@@ -69,7 +69,7 @@ async def fetch_payload(session):
     seen = set()
     first_payload = None
     for page_no in range(1, 11):
-        params = {"pageNo": page_no, "pageSize": 10}
+        params = {"pageNo": page_no, "pageSize": 100}
         async with session.get(
             API_URL, params=params, headers=headers,
             timeout=aiohttp.ClientTimeout(total=15)
@@ -90,14 +90,14 @@ async def fetch_payload(session):
                 seen.add(key)
                 merged.append(row)
                 added += 1
-        if added == 0 or len(page_rows) < 10:
+        if added == 0 or len(page_rows) < 100:
             break
     if first_payload is None:
         raise ValueError("History API returned no payload")
     data = first_payload.setdefault("data", {})
     if isinstance(data, dict):
         data["list"] = merged
-    log.info("History loaded: %d unique settled rows for 100-term formula", len(merged))
+    log.info("History loaded: %d unique settled rows for 100-term formula (requested pageSize=100)", len(merged))
     return first_payload
 
 
@@ -180,18 +180,19 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# KHELVIN experimental 10-term calculation.
-# Uses the latest 10 settled result digits; experimental, not a proven predictor.
-FORMULA_TERMS = (7, -3, 5, 2, -9, 4, 8, -6, 1, -5)
+# KHELVIN experimental 100-term calculation.
+# Uses the latest 100 settled result digits; this is an unvalidated heuristic,
+# not a proven way to predict independent lottery outcomes.
+FORMULA_TERMS = tuple((((i * 37) % 101) - 50) for i in range(1, 101))
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "formula": 0, "fallback": 0}
 
 
 def formula_score(rows):
-    digits = [result_digit(row) for row in rows[:10]]
-    if len(digits) < 10 or any(d is None for d in digits):
+    digits = [result_digit(row) for row in rows[:100]]
+    if len(digits) < 100 or any(d is None for d in digits):
         return None
-    # Exactly 10 terms: c1*(d1-4.5) + ... + c10*(d10-4.5).
+    # Exactly 100 terms: c1*(d1-4.5) + ... + c100*(d100-4.5).
     return sum(weight * (digit - 4.5)
                for weight, digit in zip(FORMULA_TERMS, digits))
 
@@ -200,28 +201,28 @@ def make_prediction(rows):
     score = formula_score(rows)
     if score is None:
         live_stats["fallback"] += 1
-        log.warning("10-term formula unavailable: need 10 valid settled digits; received %d rows", len(rows))
+        log.warning("100-term formula unavailable: need 100 valid settled digits; received %d rows", len(rows))
         side = random.choice(("BIG", "SMALL"))
         method = "random-fallback"
     elif score == 0:
         live_stats["formula"] += 1
         side = random.choice(("BIG", "SMALL"))
-        method = "10-term-zero-score-tiebreak"
+        method = "100-term-zero-score-tiebreak"
     else:
         live_stats["formula"] += 1
         side = "BIG" if score > 0 else "SMALL"
-        method = "10-term-formula"
+        method = "100-term-formula"
     digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
     log.info("Prediction method=%s score=%s side=%s", method, score, side)
     return side, digit
 
 
 def backtest_history(rows):
-    # For each historical target, only use the 10 settled results before it.
+    # For each historical target, only use the 100 results before it.
     history = list(reversed(rows))
     tested = hits = 0
-    for i in range(10, len(history)):
-        window = list(reversed(history[i-10:i]))
+    for i in range(100, len(history)):
+        window = list(reversed(history[i-100:i]))
         actual_digit = result_digit(history[i])
         score = formula_score(window)
         if actual_digit is None or score is None or score == 0:
@@ -231,6 +232,7 @@ def backtest_history(rows):
         tested += 1
         hits += int(predicted == actual)
     return {"samples": tested, "accuracy": (hits / tested * 100) if tested else 0.0}
+
 
 
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
