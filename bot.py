@@ -198,22 +198,11 @@ def formula_score(rows):
 
 
 def make_prediction(rows):
-    score = formula_score(rows)
-    if score is None:
-        live_stats["fallback"] += 1
-        log.warning("100-term formula unavailable: need 100 valid settled digits; received %d rows", len(rows))
-        side = random.choice(("BIG", "SMALL"))
-        method = "random-fallback"
-    elif score == 0:
-        live_stats["formula"] += 1
-        side = random.choice(("BIG", "SMALL"))
-        method = "100-term-zero-score-tiebreak"
-    else:
-        live_stats["formula"] += 1
-        side = "BIG" if score > 0 else "SMALL"
-        method = "100-term-formula"
+    # User-selected mode: every new period gets one independent random pick.
+    side = random.choice(("BIG", "SMALL"))
     digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
-    log.info("Prediction method=%s score=%s side=%s", method, score, side)
+    live_stats["fallback"] += 1
+    log.info("Prediction method=random side=%s", side)
     return side, digit
 
 
@@ -390,6 +379,7 @@ async def result_monitor(app):
 async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
     """Run an independent demo session; five demo wins send the saved APK."""
     demo_wins = 0
+    demo_seen_issues = set()
     while True:
         try:
             async with aiohttp.ClientSession() as session:
@@ -400,15 +390,18 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 await context.bot.send_message(chat_id, "⚠️ Demo: active issue aur valid last settled period nahi mila; prediction skip hui.")
                 await asyncio.sleep(10)
                 continue
+            if issue in demo_seen_issues:
+                await asyncio.sleep(5)
+                continue
 
-            pair = latest_two_digits(rows)
+            demo_seen_issues.add(issue)
             side, digit = make_prediction(rows)
             sent = await context.bot.send_message(
                 chat_id,
                 premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-            log.info("Demo prediction sent: issue=%s method=100-term-or-fallback side=%s", issue, side)
+            log.info("Demo prediction sent: issue=%s method=random side=%s", issue, side)
 
             # Wait for this exact issue to appear in settled API history.
             while True:
