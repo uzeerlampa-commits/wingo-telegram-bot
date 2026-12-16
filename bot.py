@@ -372,6 +372,40 @@ async def result_monitor(app):
                         ADMIN_ID,
                         "✅ 5 wins reached. Session closed. Connect a channel and send the APK document to enable broadcast."
                     )
+            else:
+                # Keep the REAL session running: issue one fresh prediction
+                # for each new period until five verified wins are reached.
+                next_prediction = None
+                for _ in range(12):
+                    await asyncio.sleep(5)
+                    async with aiohttp.ClientSession() as session:
+                        next_payload = await fetch_payload(session)
+                    next_rows = rows_from(next_payload)
+                    next_issue = prediction_issue(next_payload, next_rows)
+                    if next_issue and next_issue not in seen_issues:
+                        next_prediction = (next_issue, next_rows)
+                        break
+                if next_prediction and active_session:
+                    next_issue, next_rows = next_prediction
+                    next_side, next_digit = make_prediction(next_rows)
+                    sent = await app.bot.send_message(
+                        destination_chat_id,
+                        premium_prediction_message(next_issue, next_side, next_digit),
+                        parse_mode="HTML"
+                    )
+                    pending = {
+                        "issue": next_issue,
+                        "side": next_side,
+                        "message_id": sent.message_id,
+                        "chat_id": destination_chat_id,
+                    }
+                    seen_issues.add(next_issue)
+                    log.info(
+                        "Follow-up prediction sent: issue=%s side=%s session_wins=%d/5",
+                        next_issue, next_side, wins
+                    )
+                elif active_session:
+                    log.warning("No fresh issue became available for the next session prediction")
         except Exception:
             log.exception("Result monitoring failed")
 
