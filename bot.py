@@ -261,63 +261,81 @@ async def schedule_loop(app):
     global last_schedule_key, wins, active_session, pending
     while True:
         now = datetime.now(TZ)
-        # Catch up the latest missed slot after a short outage/restart instead
-        # of requiring the process to be alive during one exact 60-second window.
         due_slots = []
         for hour, minute in SCHEDULE:
             run_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             key = f"{now.date()}-{hour:02d}:{minute:02d}"
-            if run_at <= now and key != last_schedule_key:
+            # Catch a missed slot after a short restart, but never send a stale
+            # prediction hours late. The scheduler checks every 3 seconds.
+            if run_at <= now < run_at + timedelta(minutes=5) and key != last_schedule_key:
                 due_slots.append((run_at, key))
         if due_slots:
             run_at, key = max(due_slots, key=lambda item: item[0])
             last_schedule_key = key
-            hour, minute = run_at.hour, run_at.minute
-            # Each scheduled time begins a fresh 5-win session.
             wins = 0
             active_session = True
             pending = None
             try:
-                    async with aiohttp.ClientSession() as session:
-                        payload = await fetch_payload(session)
-                    rows = rows_from(payload)
-                    pair = latest_two_digits(rows)
-                    issue = prediction_issue(payload, rows)
-                    if not issue:
-                        await app.bot.send_message(
-                            ADMIN_ID,
-                            "⚠️ API mein active issue aur valid last settled period dono nahi mile. Prediction skip hui."
-                        )
-                        active_session = False
-                        continue
-                    if issue in seen_issues:
-                        await app.bot.send_message(ADMIN_ID, "⚠️ Is live issue par prediction pehle hi process ho chuki hai.")
-                        active_session = False
-                        continue
-                    side, digit = make_prediction(rows)
-                    if not destination_chat_id:
-                        await app.bot.send_message(ADMIN_ID, "⚠️ Prediction group/channel connect nahi hai. Bot ko target group/channel mein add karo.")
-                        active_session = False
-                        continue
-                    latest_history_issue = issue_of(rows[0]) if rows else "unknown"
-                    log.info("Issue check: active_api_issue=%s latest_history_issue=%s", issue, latest_history_issue)
-                    sent = await app.bot.send_message(
-                        destination_chat_id,
-                        premium_prediction_message(issue, side, digit),
-                        parse_mode="HTML"
+                async with aiohttp.ClientSession() as session:
+                    payload = await fetch_payload(session)
+                rows = rows_from(payload)
+                issue = prediction_issue(payload, rows)
+                if not issue:
+                    await app.bot.send_message(
+                        ADMIN_ID,
+                        "⚠️ API mein active issue aur valid last settled period dono nahi mile. Prediction skip hui."
                     )
-                    pending = {
-                        "issue": issue,
-                        "side": side,
-                        "message_id": sent.message_id,
-                        "chat_id": destination_chat_id,
-                    }
-                    seen_issues.add(issue)
-                    log.info("Prediction sent: issue=%s method=100-term-or-fallback side=%s", issue, side)
-            except Exception:
-                    log.exception("Scheduled prediction failed")
                     active_session = False
-                    await app.bot.send_message(ADMIN_ID, "⚠️ Prediction API error. Is session ki prediction skip hui.")
+                    await asyncio.sleep(3)
+                    continue
+                if issue in seen_issues:
+                    await app.bot.send_message(
+                        ADMIN_ID,
+                        "⚠️ Is live issue par prediction pehle hi process ho chuki hai."
+                    )
+                    active_session = False
+                    await asyncio.sleep(3)
+                    continue
+                side, digit = make_prediction(rows)
+                if not destination_chat_id:
+                    await app.bot.send_message(
+                        ADMIN_ID,
+                        "⚠️ Prediction group/channel connect nahi hai. Bot ko target group/channel mein add karo."
+                    )
+                    active_session = False
+                    await asyncio.sleep(3)
+                    continue
+                latest_history_issue = issue_of(rows[0]) if rows else "unknown"
+                log.info(
+                    "Scheduled slot=%s IST issue=%s latest_history_issue=%s",
+                    run_at.strftime("%H:%M"), issue, latest_history_issue
+                )
+                sent = await app.bot.send_message(
+                    destination_chat_id,
+                    premium_prediction_message(issue, side, digit),
+                    parse_mode="HTML"
+                )
+                pending = {
+                    "issue": issue,
+                    "side": side,
+                    "message_id": sent.message_id,
+                    "chat_id": destination_chat_id,
+                }
+                seen_issues.add(issue)
+                log.info(
+                    "Prediction sent: slot=%s issue=%s side=%s",
+                    run_at.strftime("%H:%M"), issue, side
+                )
+            except Exception:
+                log.exception("Scheduled prediction failed")
+                active_session = False
+                try:
+                    await app.bot.send_message(
+                        ADMIN_ID,
+                        "⚠️ Scheduled prediction failed. Logs check karo; is slot ki prediction skip hui."
+                    )
+                except Exception:
+                    log.exception("Unable to notify admin about scheduled failure")
         await asyncio.sleep(3)
 
 
