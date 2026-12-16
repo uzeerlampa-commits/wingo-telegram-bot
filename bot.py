@@ -173,7 +173,7 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
         f"{em(0, '🎉')} <b>KHELV WIN</b> {em(1, '🎉')}\n"
         f"{em(2, '🌟')}{em(3, '✨')} <b>WINGO 1 MINT</b> {em(4, '✨')}{em(5, '🌟')}\n"
         f"{em(6, '💫')}{em(7, '🌿')}{em(8, '🌿')}{em(9, '💫')}\n"
-        f"{em(10, '⚡')} <b>PERIOD {html.escape(issue[-3:])} : {html.escape(side)}</b> {em(11, '⚡')}\n"
+        f"{em(10, '⚡')} <b>PERIOD {html.escape(issue[-3:])} : {html.escape(side)} | NUMBER {digit if digit is not None else '-'}</b> {em(11, '⚡')}\n"
         f"{em(12, '✨')}{em(13, '🌟')}{em(14, '💎')}{em(15, '💎')}"
         f"{em(16, '🌟')}{em(17, '✨')}{em(18, '💫')}{em(19, '🌿')}"
         f"{em(20, '🌿')}{em(21, '💫')}"
