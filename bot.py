@@ -243,7 +243,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload = await fetch_payload(session)
         result = backtest_history(rows_from(payload))
         await update.effective_message.reply_text(
-            "📊 KHELV WIN — 10-TERM FORMULA REPORT\n"
+            "📊 KHELV WIN — 100-TERM FORMULA REPORT\n"
             f"Historical backtest samples: {result['samples']}\n"
             f"Formula historical hit rate: {result['accuracy']:.1f}%\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
@@ -261,16 +261,23 @@ async def schedule_loop(app):
     global last_schedule_key, wins, active_session, pending
     while True:
         now = datetime.now(TZ)
+        # Catch up the latest missed slot after a short outage/restart instead
+        # of requiring the process to be alive during one exact 60-second window.
+        due_slots = []
         for hour, minute in SCHEDULE:
             run_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             key = f"{now.date()}-{hour:02d}:{minute:02d}"
-            if run_at <= now < run_at + timedelta(minutes=1) and key != last_schedule_key:
-                last_schedule_key = key
-                # Each scheduled time begins a fresh 5-win session.
-                wins = 0
-                active_session = True
-                pending = None
-                try:
+            if run_at <= now and key != last_schedule_key:
+                due_slots.append((run_at, key))
+        if due_slots:
+            run_at, key = max(due_slots, key=lambda item: item[0])
+            last_schedule_key = key
+            hour, minute = run_at.hour, run_at.minute
+            # Each scheduled time begins a fresh 5-win session.
+            wins = 0
+            active_session = True
+            pending = None
+            try:
                     async with aiohttp.ClientSession() as session:
                         payload = await fetch_payload(session)
                     rows = rows_from(payload)
