@@ -314,7 +314,7 @@ async def schedule_loop(app):
                     }
                     seen_issues.add(issue)
                     log.info("Prediction sent: issue=%s method=100-term-or-fallback side=%s", issue, side)
-                except Exception:
+            except Exception:
                     log.exception("Scheduled prediction failed")
                     active_session = False
                     await app.bot.send_message(ADMIN_ID, "⚠️ Prediction API error. Is session ki prediction skip hui.")
