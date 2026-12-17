@@ -8,7 +8,7 @@ import io
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError
+from telethon.errors import SessionPasswordNeededError, PhoneCodeExpiredError, PhoneCodeInvalidError
 import qrcode
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -936,6 +936,25 @@ async def login_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     code=code,
                     phone_code_hash=context.user_data["login_phone_code_hash"],
                 )
+            except PhoneCodeExpiredError:
+                # Telegram may invalidate a code after a resend or a stale attempt.
+                # Request a fresh code and replace the hash instead of destroying the login flow.
+                sent = await client.send_code_request(context.user_data["login_phone"])
+                context.user_data["login_phone_code_hash"] = sent.phone_code_hash
+                context.user_data["login_state"] = "otp"
+                await context.bot.send_message(
+                    ADMIN_ID,
+                    "Purana OTP expire ho gaya tha. Telegram se abhi jo naya login code aaya hai, wahi bhejo. "
+                    "Sirf latest code use karo; baar-baar /login_user mat bhejna."
+                )
+                return
+            except PhoneCodeInvalidError:
+                await context.bot.send_message(
+                    ADMIN_ID,
+                    "OTP galat hai. Telegram ka latest code dobara check karke bhejo. "
+                    "Code expire ho gaya ho to /cancel_login karke fresh login start karo."
+                )
+                return
             except SessionPasswordNeededError:
                 context.user_data["login_state"] = "password"
                 await context.bot.send_message(
