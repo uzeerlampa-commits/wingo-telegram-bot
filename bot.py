@@ -391,9 +391,6 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.effective_user or update.effective_user.id != ADMIN_ID:
         return
     try:
-        async with aiohttp.ClientSession() as session:
-            payload = await fetch_payload(session)
-        result = backtest_history(rows_from(payload))
         await update.effective_message.reply_text(
             "📊 KHELV WIN — RANDOM ENGINE REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
@@ -402,7 +399,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Uniform random selection; each side has equal selection chance. Past results do not predict future outcomes."
         )
     except Exception as exc:
-        log.exception("Formula backtest/stats failed")
+        log.exception("Random engine stats failed")
         await update.effective_message.reply_text(f"⚠️ Stats fetch failed: {exc}")
 
 
