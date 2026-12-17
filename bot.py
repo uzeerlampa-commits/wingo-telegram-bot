@@ -4,12 +4,6 @@ import math
 import html
 import os
 import random
-import io
-
-from telethon import TelegramClient
-from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError, PhoneCodeExpiredError, PhoneCodeInvalidError
-import qrcode
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -27,10 +21,6 @@ API_URL = os.getenv(
     "https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json",
 )
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6574431448"))
-TELEGRAM_API_ID = int(os.getenv("TELEGRAM_API_ID", "0") or "0")
-TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH", "")
-TELEGRAM_SESSION = os.getenv("TELEGRAM_SESSION", "")
-user_client = None
 WIN_STICKER = "CAACAgUAAxkBAAEJkg9rIZFtHq57Wdr7z-T1u-mzmEOxIwACShgAAoDd6VaX7VD3ytuFdz0E"
 SCHEDULE = [(8, 30), (11, 0), (15, 0), (19, 0), (22, 0)]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -847,77 +837,6 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("ℹ️ Is channel mein Demo running nahi hai.")
 
 
-async def login_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """QR login with automatic refresh before Telegram's short-lived token expires."""
-    if not update.effective_user or update.effective_user.id != ADMIN_ID:
-        return
-    if not update.effective_chat or update.effective_chat.type != "private":
-        await update.effective_message.reply_text("Security ke liye /login_user bot ke private chat mein chalao.")
-        return
-    if not TELEGRAM_API_ID or not TELEGRAM_API_HASH:
-        await update.effective_message.reply_text("TELEGRAM_API_ID / TELEGRAM_API_HASH missing. Railway Variables check karo.")
-        return
-    if TELEGRAM_SESSION:
-        await update.effective_message.reply_text("TELEGRAM_SESSION already configured. Existing session use ho rahi hai.")
-        return
-
-    old = context.user_data.pop("qr_login_client", None)
-    if old:
-        try:
-            await old.disconnect()
-        except Exception:
-            pass
-
-    client = TelegramClient(StringSession(), TELEGRAM_API_ID, TELEGRAM_API_HASH)
-    context.user_data["qr_login_client"] = client
-    try:
-        await client.connect()
-        qr = await client.qr_login()
-        await update.effective_message.reply_text(
-            "Telegram → Settings → Devices → Link Desktop Device kholkar neeche ka latest QR scan karo. "
-            "QR lagbhag 30 seconds mein expire hota hai; expire ho to main automatically naya QR bhejunga. "
-            "Sirf apne account ke liye approve karna."
-        )
-
-        while True:
-            qr_img = qrcode.make(qr.url)
-            bio = io.BytesIO()
-            bio.name = "telegram_login_qr.png"
-            qr_img.save(bio, format="PNG")
-            bio.seek(0)
-            await context.bot.send_photo(
-                chat_id=ADMIN_ID,
-                photo=bio,
-                caption="LATEST QR — abhi scan karo. Purane QR ko ignore karo.",
-            )
-            try:
-                await qr.wait(timeout=22)
-                break
-            except asyncio.TimeoutError:
-                # Telegram login tokens are short-lived (usually about 30 seconds).
-                # Refresh the token and send a new QR instead of reusing an expired image.
-                qr = await qr.recreate()
-                continue
-
-        session_string = client.session.save()
-        await client.disconnect()
-        context.user_data.pop("qr_login_client", None)
-        await context.bot.send_message(
-            ADMIN_ID,
-            "QR approval successful. Railway Variables mein TELEGRAM_SESSION set karo. "
-            "Session string account access credential hai—ise kisi ko share mat karna, aur setup ke baad is message ko delete karna.\n\n"
-            + session_string,
-        )
-    except Exception as exc:
-        log.exception("Telegram QR login failed")
-        await context.bot.send_message(ADMIN_ID, f"QR login complete nahi hua ({type(exc).__name__}). /login_user se naya QR start karo.")
-        context.user_data.pop("qr_login_client", None)
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
-
-
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global destination_chat_ids
     chat = update.effective_chat
@@ -981,8 +900,6 @@ def main():
     token = os.environ["BOT_TOKEN"]
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("login_user", login_user))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, login_text), group=1)
     app.add_handler(CommandHandler("stats", stats_command))
     app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop):-?\d+$"))
     app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
