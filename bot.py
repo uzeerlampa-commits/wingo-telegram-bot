@@ -180,76 +180,97 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# Random-coefficient formula: history-derived signals are mixed with fresh
-# randomly selected coefficients on every prediction. This is experimental,
-# not a statistically validated edge over random lottery outcomes.
+# Fully randomized formula: coefficients AND constants are regenerated
+# for every prediction. Experimental only; randomness does not create an edge.
 rng = random.SystemRandom()
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "random": 0}
 
 
 def make_prediction(rows, next_issue=None):
-    """Build a fresh random-coefficient formula from the latest settled digits."""
+    """Generate a fresh formula with random coefficients, constants and windows."""
     numbers = [result_digit(row) for row in rows]
-    numbers = [n for n in numbers if n is not None][:20]
+    numbers = [n for n in numbers if n is not None][:30]
 
     if not numbers:
         digit = rng.randrange(10)
         side = "BIG" if digit >= 5 else "SMALL"
         live_stats["random"] += 1
-        log.info("Prediction method=random-coefficients-fallback issue=%s", next_issue)
+        log.info("Prediction method=randomized-formula-fallback issue=%s", next_issue)
         return side, digit
 
-    sides = [1 if n >= 5 else -1 for n in numbers]  # BIG=+1, SMALL=-1
+    sides = [1 if n >= 5 else -1 for n in numbers]
     last = sides[0]
-    recent5 = sides[:5]
-    recent10 = sides[:10]
+
+    # Random constants control feature windows and pattern thresholds.
+    short_window = min(len(sides), rng.randint(3, 8))
+    long_window = min(len(sides), rng.randint(max( short_window, 6), 20))
+    alternation_window = min(len(sides), rng.randint(4, 9))
+    alternation_threshold = rng.randint(2, max(2, alternation_window - 1))
+    streak_parity_constant = rng.randint(2, 5)
+    high_digit_threshold = rng.randint(6, 9)
+    gap_cap = rng.randint(4, 15)
+    number_window = min(len(numbers), rng.randint(5, 20))
+    distance_constant = rng.randint(5, 12)
+    score_bias = rng.randint(-8, 8)
+
+    recent_short = sides[:short_window]
+    recent_long = sides[:long_window]
     streak = 0
     for value in sides:
         if value != last:
             break
         streak += 1
+    alternations = sum(
+        1 for i in range(1, alternation_window)
+        if sides[i] != sides[i - 1]
+    )
 
-    alternations = sum(1 for i in range(1, min(6, len(sides)))
-                       if sides[i] != sides[i - 1])
+    # Signals are history-derived; every coefficient and additive constant
+    # is newly sampled for this single prediction.
     signals = [
         last,
-        (sum(recent5) / len(recent5)),
-        (sum(recent10) / len(recent10)),
-        (last if streak % 2 else -last),
-        (1 if alternations >= 4 else -1),
-        (1 if numbers[0] % 2 else -1),
-        (1 if numbers[0] >= 7 else -1),
+        sum(recent_short) / len(recent_short),
+        sum(recent_long) / len(recent_long),
+        last if streak % streak_parity_constant else -last,
+        1 if alternations >= alternation_threshold else -1,
+        1 if numbers[0] % 2 else -1,
+        1 if numbers[0] >= high_digit_threshold else -1,
     ]
+    coefficients = [
+        rng.choice((-1, 1)) * rng.randint(1, 12) for _ in signals
+    ]
+    side_score = sum(c * s for c, s in zip(coefficients, signals)) + score_bias
+    side = ("BIG" if side_score > 0 else "SMALL") if side_score else rng.choice(("BIG", "SMALL"))
 
-    # New coefficient set each time; signs and magnitudes are both random.
-    coefficients = [rng.choice((-1, 1)) * rng.randint(1, 10)
-                    for _ in signals]
-    side_score = sum(c * s for c, s in zip(coefficients, signals))
-    if side_score == 0:
-        side = rng.choice(("BIG", "SMALL"))
-    else:
-        side = "BIG" if side_score > 0 else "SMALL"
-
-    # A second fresh random coefficient set scores candidate digits on
-    # recency gap, short-window frequency, parity and distance from latest.
+    # Independently randomize number-selection coefficients and constants.
     candidates = list(range(5, 10)) if side == "BIG" else list(range(0, 5))
-    number_coefficients = [rng.randint(1, 10) for _ in range(4)]
+    number_coefficients = [
+        rng.choice((-1, 1)) * rng.randint(1, 12) for _ in range(4)
+    ]
+    number_constants = [
+        rng.randint(-6, 6) for _ in range(4)
+    ]
+    recent = numbers[:number_window]
     scored = []
-    recent = numbers[:10]
     for candidate in candidates:
         try:
             gap = recent.index(candidate)
         except ValueError:
-            gap = len(recent) + 1
+            gap = number_window + 1
         frequency = recent.count(candidate)
         parity_match = int(candidate % 2 == numbers[0] % 2)
-        distance_score = 9 - abs(candidate - numbers[0])
-        score = (
-            number_coefficients[0] * min(gap, 10)
-            - number_coefficients[1] * frequency
-            + number_coefficients[2] * parity_match
-            + number_coefficients[3] * distance_score
+        distance_score = distance_constant - abs(candidate - numbers[0])
+        features = (
+            min(gap, gap_cap),
+            frequency,
+            parity_match,
+            distance_score,
+        )
+        score = sum(
+            coefficient * feature + constant
+            for coefficient, feature, constant
+            in zip(number_coefficients, features, number_constants)
         )
         scored.append((score, candidate))
 
@@ -259,9 +280,13 @@ def make_prediction(rows, next_issue=None):
 
     live_stats["random"] += 1
     log.info(
-        "Prediction method=random-coefficients issue=%s side=%s digit=%s "
-        "side_coefficients=%s number_coefficients=%s score=%s",
-        next_issue, side, digit, coefficients, number_coefficients, side_score
+        "Prediction method=fully-randomized-formula issue=%s side=%s digit=%s "
+        "side_coefficients=%s number_coefficients=%s score_bias=%s "
+        "number_constants=%s windows=%s thresholds=%s",
+        next_issue, side, digit, coefficients, number_coefficients,
+        score_bias, number_constants,
+        (short_window, long_window, alternation_window, number_window),
+        (alternation_threshold, streak_parity_constant, high_digit_threshold, gap_cap, distance_constant)
     )
     return side, digit
 
