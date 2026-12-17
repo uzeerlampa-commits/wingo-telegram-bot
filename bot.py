@@ -180,19 +180,89 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# Secure random prediction engine. No weighted history, patterns, or result-based scoring.
+# Random-coefficient formula: history-derived signals are mixed with fresh
+# randomly selected coefficients on every prediction. This is experimental,
+# not a statistically validated edge over random lottery outcomes.
 rng = random.SystemRandom()
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "random": 0}
 
 
 def make_prediction(rows, next_issue=None):
-    """Draw one secure random digit; derive its matching BIG/SMALL side."""
-    digit = rng.randrange(10)
-    side = "BIG" if digit >= 5 else "SMALL"
+    """Build a fresh random-coefficient formula from the latest settled digits."""
+    numbers = [result_digit(row) for row in rows]
+    numbers = [n for n in numbers if n is not None][:20]
+
+    if not numbers:
+        digit = rng.randrange(10)
+        side = "BIG" if digit >= 5 else "SMALL"
+        live_stats["random"] += 1
+        log.info("Prediction method=random-coefficients-fallback issue=%s", next_issue)
+        return side, digit
+
+    sides = [1 if n >= 5 else -1 for n in numbers]  # BIG=+1, SMALL=-1
+    last = sides[0]
+    recent5 = sides[:5]
+    recent10 = sides[:10]
+    streak = 0
+    for value in sides:
+        if value != last:
+            break
+        streak += 1
+
+    alternations = sum(1 for i in range(1, min(6, len(sides)))
+                       if sides[i] != sides[i - 1])
+    signals = [
+        last,
+        (sum(recent5) / len(recent5)),
+        (sum(recent10) / len(recent10)),
+        (last if streak % 2 else -last),
+        (1 if alternations >= 4 else -1),
+        (1 if numbers[0] % 2 else -1),
+        (1 if numbers[0] >= 7 else -1),
+    ]
+
+    # New coefficient set each time; signs and magnitudes are both random.
+    coefficients = [rng.choice((-1, 1)) * rng.randint(1, 10)
+                    for _ in signals]
+    side_score = sum(c * s for c, s in zip(coefficients, signals))
+    if side_score == 0:
+        side = rng.choice(("BIG", "SMALL"))
+    else:
+        side = "BIG" if side_score > 0 else "SMALL"
+
+    # A second fresh random coefficient set scores candidate digits on
+    # recency gap, short-window frequency, parity and distance from latest.
+    candidates = list(range(5, 10)) if side == "BIG" else list(range(0, 5))
+    number_coefficients = [rng.randint(1, 10) for _ in range(4)]
+    scored = []
+    recent = numbers[:10]
+    for candidate in candidates:
+        try:
+            gap = recent.index(candidate)
+        except ValueError:
+            gap = len(recent) + 1
+        frequency = recent.count(candidate)
+        parity_match = int(candidate % 2 == numbers[0] % 2)
+        distance_score = 9 - abs(candidate - numbers[0])
+        score = (
+            number_coefficients[0] * min(gap, 10)
+            - number_coefficients[1] * frequency
+            + number_coefficients[2] * parity_match
+            + number_coefficients[3] * distance_score
+        )
+        scored.append((score, candidate))
+
+    best_score = max(score for score, _ in scored)
+    best_digits = [candidate for score, candidate in scored if score == best_score]
+    digit = rng.choice(best_digits)
+
     live_stats["random"] += 1
-    log.info("Prediction method=secure-random-digit side=%s digit=%s issue=%s",
-             side, digit, next_issue)
+    log.info(
+        "Prediction method=random-coefficients issue=%s side=%s digit=%s "
+        "side_coefficients=%s number_coefficients=%s score=%s",
+        next_issue, side, digit, coefficients, number_coefficients, side_score
+    )
     return side, digit
 
 
@@ -396,7 +466,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
             f"Random predictions: {live_stats['random']}\n\n"
-            "Uniform random selection; each side has equal selection chance. Past results do not predict future outcomes."
+            "Fresh random coefficients are selected for each history-based formula run. This is experimental; past results do not predict future outcomes."
         )
     except Exception as exc:
         log.exception("Random engine stats failed")
