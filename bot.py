@@ -8,6 +8,7 @@ import io
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
+from telethon.errors import SessionPasswordNeededError
 import qrcode
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -847,44 +848,139 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def login_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Create a Telegram QR login for the owner's own account."""
-    global user_client
+    """Begin phone-number + Telegram OTP login for the owner's personal account."""
     if not update.effective_user or update.effective_user.id != ADMIN_ID:
         return
+    if update.effective_chat.type != "private":
+        await update.effective_message.reply_text("Security ke liye /login_user bot ke private chat mein chalao.")
+        return
     if not TELEGRAM_API_ID or not TELEGRAM_API_HASH:
-        await update.effective_message.reply_text("Set TELEGRAM_API_ID and TELEGRAM_API_HASH in Railway Variables first.")
+        await update.effective_message.reply_text("TELEGRAM_API_ID / TELEGRAM_API_HASH missing or invalid. Railway Variables check karo.")
         return
     if TELEGRAM_SESSION:
-        await update.effective_message.reply_text("TELEGRAM_SESSION is already configured. Restart the service to connect it.")
+        await update.effective_message.reply_text("TELEGRAM_SESSION already configured. Pehle existing session disconnect/remove karo.")
         return
-    try:
-        client = TelegramClient(StringSession(), TELEGRAM_API_ID, TELEGRAM_API_HASH)
-        await client.connect()
-        qr = await client.qr_login()
-        qr_img = qrcode.make(qr.url)
-        bio = io.BytesIO()
-        bio.name = "telegram_login_qr.png"
-        qr_img.save(bio, format="PNG")
-        bio.seek(0)
-        await update.effective_message.reply_photo(
-            photo=bio,
-            caption="Scan this QR in Telegram: Settings → Devices → Link Desktop Device. Keep this QR private. It expires shortly; run /login_user again if it expires."
-        )
+    old = context.user_data.get("login_client")
+    if old:
         try:
-            await qr.wait(timeout=120)
-        except Exception as exc:
-            await update.effective_message.reply_text(f"QR login not completed: {type(exc).__name__}. Run /login_user again.")
-            await client.disconnect()
-            return
-        session_string = client.session.save()
-        await client.disconnect()
+            await old.disconnect()
+        except Exception:
+            pass
+    client = TelegramClient(StringSession(), TELEGRAM_API_ID, TELEGRAM_API_HASH)
+    try:
+        await client.connect()
+        context.user_data["login_client"] = client
+        context.user_data["login_state"] = "phone"
         await update.effective_message.reply_text(
-            "QR login successful. For security, copy the session string below directly into Railway Variables as TELEGRAM_SESSION, then delete this message. Never share it with anyone.\n\n"
-            + session_string
+            "Apna Telegram phone number country code ke saath bhejo (example: +91XXXXXXXXXX). "
+            "Number sirf is private bot chat mein bhejna. Cancel karne ke liye /cancel_login."
         )
     except Exception:
-        log.exception("Telegram QR login failed")
-        await update.effective_message.reply_text("QR login failed. Check API ID/HASH and try /login_user again.")
+        log.exception("Telegram phone login start failed")
+        await client.disconnect()
+        await update.effective_message.reply_text("Login start nahi hua. API ID/HASH check karke dobara try karo.")
+
+
+async def cancel_login(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    client = context.user_data.pop("login_client", None)
+    context.user_data.pop("login_state", None)
+    context.user_data.pop("login_phone", None)
+    context.user_data.pop("login_phone_code_hash", None)
+    if client:
+        await client.disconnect()
+    await update.effective_message.reply_text("Login cancelled.")
+
+
+async def login_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle phone, OTP and optional 2FA password. Never log credentials."""
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        return
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return
+    state = context.user_data.get("login_state")
+    if state not in ("phone", "otp", "password"):
+        return
+    msg = update.effective_message
+    value = (msg.text or "").strip()
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+    client = context.user_data.get("login_client")
+    if not client:
+        context.user_data.pop("login_state", None)
+        await context.bot.send_message(ADMIN_ID, "Login session expire ho gayi. /login_user dobara bhejo.")
+        return
+    try:
+        if state == "phone":
+            phone = value.replace(" ", "").replace("-", "")
+            if not phone.startswith("+") or not phone[1:].isdigit():
+                await context.bot.send_message(ADMIN_ID, "Valid number country code ke saath bhejo, example +91XXXXXXXXXX.")
+                return
+            sent = await client.send_code_request(phone)
+            context.user_data["login_phone"] = phone
+            context.user_data["login_phone_code_hash"] = sent.phone_code_hash
+            context.user_data["login_state"] = "otp"
+            await context.bot.send_message(
+                ADMIN_ID,
+                "Telegram ne login code bheja hai. Code yahan bhejo. Code kisi aur ko share mat karna."
+            )
+        elif state == "otp":
+            code = "".join(ch for ch in value if ch.isdigit())
+            if not code:
+                await context.bot.send_message(ADMIN_ID, "Telegram ka numeric login code bhejo.")
+                return
+            try:
+                await client.sign_in(
+                    phone=context.user_data["login_phone"],
+                    code=code,
+                    phone_code_hash=context.user_data["login_phone_code_hash"],
+                )
+            except SessionPasswordNeededError:
+                context.user_data["login_state"] = "password"
+                await context.bot.send_message(
+                    ADMIN_ID,
+                    "Telegram Two-Step Verification enabled hai. Apna 2FA password bhejo. "
+                    "Ye private chat message process ke baad delete kar diya jayega."
+                )
+                return
+            session_string = client.session.save()
+            await client.disconnect()
+            context.user_data.pop("login_client", None)
+            context.user_data.pop("login_state", None)
+            context.user_data.pop("login_phone", None)
+            context.user_data.pop("login_phone_code_hash", None)
+            await context.bot.send_message(
+                ADMIN_ID,
+                "Phone + OTP login successful. Neeche wali session string ko Railway Variables mein "
+                "TELEGRAM_SESSION ke naam se set karo, phir is message ko delete kar do. "
+                "Ye string account access credential hai—kisi ko share mat karna.\n\n"
+                + session_string
+            )
+        elif state == "password":
+            await client.sign_in(password=value)
+            session_string = client.session.save()
+            await client.disconnect()
+            context.user_data.pop("login_client", None)
+            context.user_data.pop("login_state", None)
+            context.user_data.pop("login_phone", None)
+            context.user_data.pop("login_phone_code_hash", None)
+            await context.bot.send_message(
+                ADMIN_ID,
+                "2FA verification successful. Railway Variables mein TELEGRAM_SESSION set karo "
+                "aur is message ko turant delete kar do. Session string kisi ko share mat karna.\n\n"
+                + session_string
+            )
+    except Exception as exc:
+        log.exception("Telegram phone login step failed")
+        await context.bot.send_message(
+            ADMIN_ID,
+            f"Login step failed ({type(exc).__name__}). /cancel_login karke /login_user dobara try karo."
+        )
+        client = context.user_data.pop("login_client", None)
+        context.user_data.pop("login_state", None)
+        if client:
+            await client.disconnect()
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -951,6 +1047,8 @@ def main():
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("login_user", login_user))
+    app.add_handler(CommandHandler("cancel_login", cancel_login))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, login_text), group=1)
     app.add_handler(CommandHandler("stats", stats_command))
     app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop):-?\d+$"))
     app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
