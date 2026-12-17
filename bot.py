@@ -848,7 +848,7 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def login_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Use Telegram's QR approval flow; never collect or relay login codes in chat."""
+    """QR login with automatic refresh before Telegram's short-lived token expires."""
     if not update.effective_user or update.effective_user.id != ADMIN_ID:
         return
     if not update.effective_chat or update.effective_chat.type != "private":
@@ -873,20 +873,32 @@ async def login_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await client.connect()
         qr = await client.qr_login()
-        qr_img = qrcode.make(qr.url)
-        bio = io.BytesIO()
-        bio.name = "telegram_login_qr.png"
-        qr_img.save(bio, format="PNG")
-        bio.seek(0)
-        await update.effective_message.reply_photo(
-            photo=bio,
-            caption=(
-                "Personal Telegram login QR. Apne Telegram app mein Settings → Devices → "
-                "Link Desktop Device kholkar scan/approve karo. OTP ya password kisi chat mein mat bhejna. "
-                "QR ko private rakho; expire ho to /login_user dobara chalao."
-            ),
+        await update.effective_message.reply_text(
+            "Telegram → Settings → Devices → Link Desktop Device kholkar neeche ka latest QR scan karo. "
+            "QR lagbhag 30 seconds mein expire hota hai; expire ho to main automatically naya QR bhejunga. "
+            "Sirf apne account ke liye approve karna."
         )
-        await qr.wait(timeout=120)
+
+        while True:
+            qr_img = qrcode.make(qr.url)
+            bio = io.BytesIO()
+            bio.name = "telegram_login_qr.png"
+            qr_img.save(bio, format="PNG")
+            bio.seek(0)
+            await context.bot.send_photo(
+                chat_id=ADMIN_ID,
+                photo=bio,
+                caption="LATEST QR — abhi scan karo. Purane QR ko ignore karo.",
+            )
+            try:
+                await qr.wait(timeout=22)
+                break
+            except asyncio.TimeoutError:
+                # Telegram login tokens are short-lived (usually about 30 seconds).
+                # Refresh the token and send a new QR instead of reusing an expired image.
+                qr = await qr.recreate()
+                continue
+
         session_string = client.session.save()
         await client.disconnect()
         context.user_data.pop("qr_login_client", None)
@@ -896,16 +908,9 @@ async def login_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Session string account access credential hai—ise kisi ko share mat karna, aur setup ke baad is message ko delete karna.\n\n"
             + session_string,
         )
-    except asyncio.TimeoutError:
-        await context.bot.send_message(ADMIN_ID, "QR expire ho gaya. /login_user dobara chalao aur naya QR scan karo.")
-        context.user_data.pop("qr_login_client", None)
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
     except Exception as exc:
         log.exception("Telegram QR login failed")
-        await context.bot.send_message(ADMIN_ID, f"QR login complete nahi hua ({type(exc).__name__}). Thodi der baad /login_user retry karo.")
+        await context.bot.send_message(ADMIN_ID, f"QR login complete nahi hua ({type(exc).__name__}). /login_user se naya QR start karo.")
         context.user_data.pop("qr_login_client", None)
         try:
             await client.disconnect()
