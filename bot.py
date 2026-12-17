@@ -673,7 +673,8 @@ async def result_monitor(app):
                     for chat_id in sorted(destination_chat_ids):
                         await app.bot.send_document(
                             chat_id, apk_file_id,
-                            caption=premium_apk_caption(apk_caption),\n                            parse_mode="HTML"
+                            caption=premium_apk_caption(apk_caption),
+                            parse_mode="HTML"
                         )
                     await app.bot.send_message(ADMIN_ID, "✅ 5 wins reached. APK broadcast sent; this session is closed.")
                 else:
@@ -776,7 +777,8 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                     if apk_file_id:
                         await context.bot.send_document(
                             chat_id, apk_file_id,
-                            caption=premium_apk_caption(apk_caption),\n                            parse_mode="HTML"
+                            caption=premium_apk_caption(apk_caption),
+                            parse_mode="HTML"
                         )
                         await context.bot.send_message(
                             ADMIN_ID, "✅ DEMO: 5 wins reached. APK sent; demo session closed."
