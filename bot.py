@@ -70,7 +70,7 @@ async def fetch_payload(session):
     seen = set()
     first_payload = None
     for page_no in range(1, 2):
-        params = {"pageNo": page_no, "pageSize": 10}
+        params = {"pageNo": page_no, "pageSize": 100}
         async with session.get(
             API_URL, params=params, headers=headers,
             timeout=aiohttp.ClientTimeout(total=15)
@@ -238,53 +238,82 @@ def _random_trig_value():
 
 
 def make_prediction(rows=None, next_issue=None):
-    """Predict using randomized variables only; settled results are not inputs."""
-    trig_terms = [_random_trig_value() for _ in range(rng.randint(6, 10))]
-    coefficients = [rng.uniform(-20.0, 20.0) for _ in trig_terms]
-    constants = [rng.uniform(-10.0, 10.0) for _ in trig_terms]
-    variables = [rng.uniform(-5.0, 5.0) for _ in trig_terms]
+    """Use empirical, recency-weighted history statistics; no random inputs."""
+    numbers = [result_digit(row) for row in (rows or [])]
+    numbers = [n for n in numbers if n is not None][:100]
+    if len(numbers) < 5:
+        raise ValueError("At least 5 settled numeric results are required")
 
-    side_score = sum(
-        coefficient * (trig_term[0] + variable) + constant
-        for coefficient, trig_term, variable, constant
-        in zip(coefficients, trig_terms, variables, constants)
+    sides = [1 if n >= 5 else 0 for n in numbers]
+
+    def weighted_rate(values):
+        weights = [0.90 ** i for i in range(len(values))]
+        return sum(v * w for v, w in zip(values, weights)) / sum(weights)
+
+    windows = [min(len(sides), n) for n in (5, 10, 20, 50)]
+    rates = [weighted_rate(sides[:window]) for window in windows]
+    overall_rate = sum(sides) / len(sides)
+    big_probability = (
+        0.40 * rates[0] + 0.30 * rates[1] +
+        0.20 * rates[2] + 0.10 * overall_rate
     )
-    side = "BIG" if side_score >= 0 else "SMALL"
 
-    candidates = list(range(5, 10)) if side == "BIG" else list(range(0, 5))
-    number_trig_terms = [_random_trig_value() for _ in range(5)]
-    number_coefficients = [rng.uniform(-15.0, 15.0) for _ in range(5)]
-    number_constants = [rng.uniform(-8.0, 8.0) for _ in range(5)]
-    number_variables = [rng.uniform(-4.0, 4.0) for _ in range(5)]
-
-    scored = []
-    for candidate in candidates:
-        score = sum(
-            coefficient * (trig_term[0] * (candidate + 1) + variable) + constant
-            for coefficient, trig_term, variable, constant
-            in zip(number_coefficients, number_trig_terms, number_variables, number_constants)
+    transition_values = [
+        sides[i + 1] for i in range(len(sides) - 1)
+        if sides[i] == sides[0]
+    ]
+    if transition_values:
+        big_probability = (
+            0.80 * big_probability + 0.20 * weighted_rate(transition_values)
         )
-        scored.append((score, candidate))
 
-    best_score = max(score for score, _ in scored)
-    best_digits = [candidate for score, candidate in scored if score == best_score]
-    digit = rng.choice(best_digits)
+    streak = 1
+    for value in sides[1:]:
+        if value != sides[0]:
+            break
+        streak += 1
+    if streak >= 3:
+        big_probability = 0.90 * big_probability + 0.10 * (1.0 - sides[0])
 
+    side = "BIG" if big_probability >= 0.5 else "SMALL"
+    candidates = list(range(5, 10)) if side == "BIG" else list(range(0, 5))
+    recent_numbers = numbers[:50]
+    transition_hits = [
+        numbers[i + 1] for i in range(len(numbers) - 1)
+        if numbers[i] == numbers[0]
+    ]
+    transition_total = len(transition_hits)
+    total_weight = sum(0.92 ** i for i in range(len(recent_numbers)))
+    digit_scores = {}
+
+    for candidate in candidates:
+        weighted_count = sum(
+            0.92 ** i for i, value in enumerate(recent_numbers)
+            if value == candidate
+        )
+        smoothed_frequency = (weighted_count + 1.0) / (total_weight + 5.0)
+        transition_probability = (
+            (transition_hits.count(candidate) + 1.0) / (transition_total + 5.0)
+        )
+        try:
+            last_seen = recent_numbers.index(candidate)
+            absence_score = min(last_seen, 20) / 20.0
+        except ValueError:
+            absence_score = 1.0
+        digit_scores[candidate] = (
+            0.55 * smoothed_frequency +
+            0.35 * transition_probability +
+            0.10 * absence_score
+        )
+
+    digit = max(candidates, key=lambda value: (digit_scores[value], -value))
     live_stats["random"] += 1
     log.info(
-        "Prediction method=random-only-formula issue=%s side=%s digit=%s "
-        "side_coefficients=%s side_constants=%s side_variables=%s "
-        "side_trig=%s number_coefficients=%s number_constants=%s "
-        "number_variables=%s number_trig=%s",
-        next_issue, side, digit,
-        [round(x, 4) for x in coefficients],
-        [round(x, 4) for x in constants],
-        [round(x, 4) for x in variables],
-        [(name, angle, op, round(constant, 3)) for _, name, angle, op, constant in trig_terms],
-        [round(x, 4) for x in number_coefficients],
-        [round(x, 4) for x in number_constants],
-        [round(x, 4) for x in number_variables],
-        [(name, angle, op, round(constant, 3)) for _, name, angle, op, constant in number_trig_terms],
+        "Prediction method=empirical-statistical issue=%s side=%s "
+        "estimated_big_probability=%.4f digit=%s history_count=%d "
+        "windows=%s streak=%d digit_scores=%s",
+        next_issue, side, big_probability, digit, len(numbers),
+        windows, streak, {k: round(v, 5) for k, v in digit_scores.items()}
     )
     return side, digit
 
@@ -297,8 +326,8 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "📊 KHELV WIN — RANDOM ENGINE REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"Random predictions: {live_stats['random']}\n\n"
-            "Fresh random coefficients are selected for each history-based formula run. This is experimental; past results do not predict future outcomes."
+            f"Statistical predictions: {live_stats['random']}\n\n"
+            "Predictions use recency-weighted historical frequencies and transitions. Estimates are experimental; past results do not guarantee future outcomes."
         )
     except Exception as exc:
         log.exception("Random engine stats failed")
