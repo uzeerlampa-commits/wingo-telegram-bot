@@ -199,121 +199,33 @@ def premium_apk_caption(caption):
 
 
 
-# Fully randomized formula: coefficients AND constants are regenerated
-# for every prediction. Experimental only; randomness does not create an edge.
-rng = random.SystemRandom()
+# Trigonometry-only engine. It uses the target issue number as its angle input;
+# no result history, streaks, frequencies, random values, or fitted coefficients.
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
-              "random": 0}
-
-
-def _random_trig_value():
-    """Evaluate a randomly selected trig function at a fresh random angle."""
-    function_name = rng.choice(("sin", "cos", "tan", "cot", "sec", "cosec"))
-    angle_degrees = rng.randint(1, 359)
-    angle = math.radians(angle_degrees)
-    sine, cosine = math.sin(angle), math.cos(angle)
-    if function_name == "sin":
-        value = sine
-    elif function_name == "cos":
-        value = cosine
-    elif function_name == "tan":
-        value = max(-10.0, min(10.0, math.tan(angle)))
-    elif function_name == "cot":
-        value = max(-10.0, min(10.0, cosine / (sine if abs(sine) > 1e-6 else (1e-6 if sine >= 0 else -1e-6))))
-    elif function_name == "sec":
-        value = max(-10.0, min(10.0, 1.0 / (cosine if abs(cosine) > 1e-6 else (1e-6 if cosine >= 0 else -1e-6))))
-    else:
-        value = max(-10.0, min(10.0, 1.0 / (sine if abs(sine) > 1e-6 else (1e-6 if sine >= 0 else -1e-6))))
-    operator = rng.choice(("+", "-", "*", "/"))
-    constant = rng.uniform(-5.0, 5.0)
-    if operator == "+":
-        result = value + constant
-    elif operator == "-":
-        result = value - constant
-    elif operator == "*":
-        result = value * constant
-    else:
-        result = value / (constant if abs(constant) > 0.1 else (0.1 if constant >= 0 else -0.1))
-    return max(-20.0, min(20.0, result)), function_name, angle_degrees, operator, constant
+              "trig_predictions": 0}
 
 
 def make_prediction(rows=None, next_issue=None):
-    """Use empirical, recency-weighted history statistics; no random inputs."""
-    numbers = [result_digit(row) for row in (rows or [])]
-    numbers = [n for n in numbers if n is not None][:100]
-    if len(numbers) < 5:
-        raise ValueError("At least 5 settled numeric results are required")
+    """Calculate a deterministic experimental signal using trigonometry only."""
+    if not next_issue or not str(next_issue).isdigit():
+        raise ValueError("A numeric target issue is required for the trigonometry formula")
 
-    sides = [1 if n >= 5 else 0 for n in numbers]
+    angle_degrees = int(str(next_issue)[-3:]) % 360
+    angle = math.radians(angle_degrees)
+    sine = math.sin(angle)
+    cosine = math.cos(angle)
+    tangent = max(-5.0, min(5.0, math.tan(angle)))
+    score = sine + cosine + math.sin(2.0 * angle) + math.cos(2.0 * angle) + 0.25 * tangent
 
-    def weighted_rate(values):
-        weights = [0.90 ** i for i in range(len(values))]
-        return sum(v * w for v, w in zip(values, weights)) / sum(weights)
+    side = "BIG" if score >= 0.0 else "SMALL"
+    offset = int(abs(score) * 10000.0) % 5
+    digit = (5 + offset) if side == "BIG" else offset
 
-    windows = [min(len(sides), n) for n in (5, 10, 20, 50)]
-    rates = [weighted_rate(sides[:window]) for window in windows]
-    overall_rate = sum(sides) / len(sides)
-    big_probability = (
-        0.40 * rates[0] + 0.30 * rates[1] +
-        0.20 * rates[2] + 0.10 * overall_rate
-    )
-
-    transition_values = [
-        sides[i + 1] for i in range(len(sides) - 1)
-        if sides[i] == sides[0]
-    ]
-    if transition_values:
-        big_probability = (
-            0.80 * big_probability + 0.20 * weighted_rate(transition_values)
-        )
-
-    streak = 1
-    for value in sides[1:]:
-        if value != sides[0]:
-            break
-        streak += 1
-    if streak >= 3:
-        big_probability = 0.90 * big_probability + 0.10 * (1.0 - sides[0])
-
-    side = "BIG" if big_probability >= 0.5 else "SMALL"
-    candidates = list(range(5, 10)) if side == "BIG" else list(range(0, 5))
-    recent_numbers = numbers[:50]
-    transition_hits = [
-        numbers[i + 1] for i in range(len(numbers) - 1)
-        if numbers[i] == numbers[0]
-    ]
-    transition_total = len(transition_hits)
-    total_weight = sum(0.92 ** i for i in range(len(recent_numbers)))
-    digit_scores = {}
-
-    for candidate in candidates:
-        weighted_count = sum(
-            0.92 ** i for i, value in enumerate(recent_numbers)
-            if value == candidate
-        )
-        smoothed_frequency = (weighted_count + 1.0) / (total_weight + 5.0)
-        transition_probability = (
-            (transition_hits.count(candidate) + 1.0) / (transition_total + 5.0)
-        )
-        try:
-            last_seen = recent_numbers.index(candidate)
-            absence_score = min(last_seen, 20) / 20.0
-        except ValueError:
-            absence_score = 1.0
-        digit_scores[candidate] = (
-            0.55 * smoothed_frequency +
-            0.35 * transition_probability +
-            0.10 * absence_score
-        )
-
-    digit = max(candidates, key=lambda value: (digit_scores[value], -value))
-    live_stats["random"] += 1
+    live_stats["trig_predictions"] += 1
     log.info(
-        "Prediction method=empirical-statistical issue=%s side=%s "
-        "estimated_big_probability=%.4f digit=%s history_count=%d "
-        "windows=%s streak=%d digit_scores=%s",
-        next_issue, side, big_probability, digit, len(numbers),
-        windows, streak, {k: round(v, 5) for k, v in digit_scores.items()}
+        "Prediction method=trigonometry-only issue=%s angle_degrees=%d "
+        "sin=%.8f cos=%.8f tan_clamped=%.8f score=%.8f side=%s digit=%d",
+        next_issue, angle_degrees, sine, cosine, tangent, score, side, digit
     )
     return side, digit
 
@@ -323,11 +235,11 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await update.effective_message.reply_text(
-            "📊 KHELV WIN — RANDOM ENGINE REPORT\n\n"
+            "📐 KHELV WIN — TRIGONOMETRY ENGINE REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"Statistical predictions: {live_stats['random']}\n\n"
-            "Predictions use recency-weighted historical frequencies and transitions. Estimates are experimental; past results do not guarantee future outcomes."
+            f"Trigonometry-only predictions: {live_stats['trig_predictions']}\n\n"
+            "Predictions use only sin, cos and tan calculations from the target issue number. This experimental formula has no proven predictive edge; results are not guaranteed."
         )
     except Exception as exc:
         log.exception("Random engine stats failed")
@@ -522,7 +434,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-            log.info("Demo prediction sent: issue=%s method=random side=%s", issue, side)
+            log.info("Demo prediction sent: issue=%s method=trigonometry-only side=%s", issue, side)
 
             # Wait for this exact issue to appear in settled API history.
             while True:
