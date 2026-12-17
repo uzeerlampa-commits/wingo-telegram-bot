@@ -199,33 +199,118 @@ def premium_apk_caption(caption):
 
 
 
-# Trigonometry-only engine. It uses the target issue number as its angle input;
-# no result history, streaks, frequencies, random values, or fitted coefficients.
+# Multi-method mathematical engine: probability, statistics, Bayesian smoothing,
+# Markov transitions, recency weighting, entropy, modular arithmetic and trigonometry.
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
-              "trig_predictions": 0}
+              "math_predictions": 0}
+
+
+def _clamp(value, low=0.0, high=1.0):
+    return max(low, min(high, value))
+
+
+def _weighted_rate(values, decay=0.94):
+    if not values:
+        return 0.5
+    weights = [decay ** i for i in range(len(values))]
+    return sum(v * w for v, w in zip(values, weights)) / sum(weights)
 
 
 def make_prediction(rows=None, next_issue=None):
-    """Calculate a deterministic experimental signal using trigonometry only."""
-    if not next_issue or not str(next_issue).isdigit():
-        raise ValueError("A numeric target issue is required for the trigonometry formula")
+    """Experimental ensemble using settled API history and several math methods."""
+    numbers = [result_digit(row) for row in (rows or [])]
+    numbers = [n for n in numbers if n is not None][:100]
+    if len(numbers) < 10:
+        raise ValueError("At least 10 settled API results are required")
 
-    angle_degrees = int(str(next_issue)[-3:]) % 360
-    angle = math.radians(angle_degrees)
-    sine = math.sin(angle)
-    cosine = math.cos(angle)
-    tangent = max(-5.0, min(5.0, math.tan(angle)))
-    score = sine + cosine + math.sin(2.0 * angle) + math.cos(2.0 * angle) + 0.25 * tangent
+    sides = [1 if n >= 5 else 0 for n in numbers]  # 1=BIG, 0=SMALL
+    recent = sides[:20]
+    medium = sides[:50]
+    overall_big = sum(sides) / len(sides)
 
-    side = "BIG" if score >= 0.0 else "SMALL"
-    offset = int(abs(score) * 10000.0) % 5
-    digit = (5 + offset) if side == "BIG" else offset
+    # 1) Bayesian-smoothed probability (Beta prior).
+    bayes_big = (sum(sides) + 5.0) / (len(sides) + 10.0)
 
-    live_stats["trig_predictions"] += 1
+    # 2) Recency-weighted statistics at multiple horizons.
+    recent_big = _weighted_rate(recent)
+    medium_big = _weighted_rate(medium, 0.97)
+
+    # 3) First-order Markov transition probability with Laplace smoothing.
+    transition = [sides[i + 1] for i in range(len(sides) - 1)
+                  if sides[i] == sides[0]]
+    markov_big = (sum(transition) + 1.0) / (len(transition) + 2.0)
+
+    # 4) Current streak as a weak, bounded feature (not a rule).
+    streak = 1
+    for value in sides[1:]:
+        if value != sides[0]:
+            break
+        streak += 1
+    streak_signal = 1.0 - sides[0] if streak >= 3 else overall_big
+
+    # 5) Entropy measures whether recent outcomes are balanced or concentrated.
+    p = _clamp(recent_big, 1e-9, 1.0 - 1e-9)
+    entropy = -(p * math.log2(p) + (1.0 - p) * math.log2(1.0 - p))
+    entropy_confidence = 1.0 - entropy  # high only when recent outcomes are concentrated
+
+    # 6) Trigonometric and modular features from target issue digits.
+    issue_digits = "".join(ch for ch in str(next_issue or "") if ch.isdigit())
+    issue_value = int(issue_digits[-6:]) if issue_digits else int(numbers[0])
+    angle = math.radians(issue_value % 360)
+    trig_signal = 0.5 + 0.5 * math.tanh(
+        math.sin(angle) + math.cos(angle) + 0.5 * math.sin(2 * angle)
+    )
+    modular_signal = ((issue_value % 10) + (issue_value % 7) / 7.0) / 10.0
+
+    # 7) A calibrated ensemble score around 0.5. Every component is bounded.
+    components = [
+        (bayes_big, 0.25),
+        (recent_big, 0.25),
+        (medium_big, 0.15),
+        (markov_big, 0.15),
+        (streak_signal, 0.05),
+        (trig_signal, 0.10),
+        (modular_signal, 0.05),
+    ]
+    big_probability = sum(value * weight for value, weight in components)
+    big_probability = _clamp(big_probability)
+    side = "BIG" if big_probability >= 0.5 else "SMALL"
+
+    # 8) Choose the digit within the selected side using smoothed frequency,
+    # conditional transitions and recency-weighted digit probability.
+    candidates = range(5, 10) if side == "BIG" else range(0, 5)
+    recent_digits = numbers[:50]
+    next_digit_counts = [numbers[i + 1] for i in range(len(numbers) - 1)
+                         if numbers[i] == numbers[0]]
+    digit_scores = {}
+    for candidate in candidates:
+        raw_count = sum(1 for value in numbers if value == candidate)
+        bayes_digit = (raw_count + 1.0) / (len(numbers) + 10.0)
+        weighted_digit = _weighted_rate(
+            [1.0 if value == candidate else 0.0 for value in recent_digits]
+        )
+        conditional_digit = (
+            next_digit_counts.count(candidate) + 1.0
+        ) / (len(next_digit_counts) + 10.0)
+        # Issue modular residue breaks ties deterministically without randomness.
+        residue_bonus = 0.01 if candidate == (issue_value % 10) else 0.0
+        digit_scores[candidate] = (
+            0.45 * bayes_digit + 0.35 * weighted_digit +
+            0.20 * conditional_digit + residue_bonus
+        )
+    digit = max(candidates, key=lambda value: (digit_scores[value], -value))
+
+    live_stats["math_predictions"] += 1
     log.info(
-        "Prediction method=trigonometry-only issue=%s angle_degrees=%d "
-        "sin=%.8f cos=%.8f tan_clamped=%.8f score=%.8f side=%s digit=%d",
-        next_issue, angle_degrees, sine, cosine, tangent, score, side, digit
+        "Prediction method=math-ensemble issue=%s BIG_probability=%.4f "
+        "components=%s entropy=%.4f streak=%d side=%s digit=%d digit_scores=%s",
+        next_issue, big_probability,
+        {name: round(value, 4) for name, value in {
+            "bayes": bayes_big, "recent": recent_big, "medium": medium_big,
+            "markov": markov_big, "trig": trig_signal, "modular": modular_signal
+        }.items()},
+        entropy, streak, side, digit,
+        {k: round(v, 6) for k, v in digit_scores.items()}
     )
     return side, digit
 
@@ -235,11 +320,11 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await update.effective_message.reply_text(
-            "📐 KHELV WIN — TRIGONOMETRY ENGINE REPORT\n\n"
+            "🧮 KHELV WIN — MATHEMATICAL ENGINE REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"Trigonometry-only predictions: {live_stats['trig_predictions']}\n\n"
-            "Predictions use only sin, cos and tan calculations from the target issue number. This experimental formula has no proven predictive edge; results are not guaranteed."
+            f"Mathematical ensemble predictions: {live_stats['math_predictions']}\n\n"
+            "Predictions combine API history, Bayesian probability, weighted statistics, Markov transitions, entropy, trigonometry and modular arithmetic. Experimental only; no guaranteed predictive edge."
         )
     except Exception as exc:
         log.exception("Random engine stats failed")
@@ -434,7 +519,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-            log.info("Demo prediction sent: issue=%s method=trigonometry-only side=%s", issue, side)
+            log.info("Demo prediction sent: issue=%s method=math-ensemble side=%s", issue, side)
 
             # Wait for this exact issue to appear in settled API history.
             while True:
