@@ -151,34 +151,52 @@ def prediction_issue(payload, rows):
 
 PREMIUM_EMOJI_IDS = [
     "5206668477892438918", "5926940334587122131",
-    "6323513352429507747", "6323128755288020089",
-    "6323605131585656386", "6323091200093984074",
-    "6323559626407155077", "6323610066503078372",
+    "6323513352429507747", "6323605131585656386",
+    "6323091200093984074", "6323559626407155077",
     "6323275724773921528", "6323195705238229940",
     "5217902162423592635", "5217629543669446971",
-    "5217923740339288459", "5220086930682688906",
-    "5217671372355940826", "5217725231245835160",
-    "5217906831053041314", "5217961707850183947",
-    "5436326529602696436", "5803150490829067186",
-    "6102879254641382280", "6158862632926319619",
+    "5217923740339288459", "5217671372355940826",
+    "5436326529602696436", "6102879254641382280",
+]
+APK_EMOJI_IDS = [
+    "6152012499391618582", "6152320358352431240",
+    "6152065194345374166", "6152101619963011777",
+    "6152050999478460018", "6152364287277933459",
+    "6152295657995509860", "6152171756778954975",
 ]
 
 
-def premium_prediction_message(issue, side, digit=None, demo=False):
-    # Same premium KHELV WIN layout for REAL and DEMO.
-    def em(index, fallback="✨"):
-        emoji_id = PREMIUM_EMOJI_IDS[index]
-        return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
+def tg_emoji(emoji_id, fallback="✨"):
+    return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
 
+
+def premium_prediction_message(issue, side, digit=None, demo=False):
+    # Premium custom-emoji layout modeled on the user's KHELV WIN example.
+    e = lambda i, fallback="✨": tg_emoji(PREMIUM_EMOJI_IDS[i], fallback)
+    number = str(digit) if digit is not None else "-"
     return (
-        f"{em(0, '🎉')} <b>KHELV WIN</b> {em(1, '🎉')}\n"
-        f"{em(2, '🌟')}{em(3, '✨')} <b>WINGO 1 MINT</b> {em(4, '✨')}{em(5, '🌟')}\n"
-        f"{em(6, '💫')}{em(7, '🌿')}{em(8, '🌿')}{em(9, '💫')}\n"
-        f"{em(10, '⚡')} <b>PERIOD {html.escape(issue[-3:])} : {html.escape(side)} | NUMBER {digit if digit is not None else '-'}</b> {em(11, '⚡')}\n"
-        f"{em(12, '✨')}{em(13, '🌟')}{em(14, '💎')}{em(15, '💎')}"
-        f"{em(16, '🌟')}{em(17, '✨')}{em(18, '💫')}{em(19, '🌿')}"
-        f"{em(20, '🌿')}{em(21, '💫')}"
+        f"{e(0, '💐')} <b>K H E L V  W I N</b> {e(0, '💐')}\n"
+        f"{e(1, '🌟')} <b>WINGO 1 MINT</b> {e(1, '🌟')}\n"
+        f"{e(2, '⚡')}{e(3, '✨')}{e(4, '✨')}{e(5, '⚡')}\n"
+        f"{e(12, '⚡')} <b>PERIOD {html.escape(issue[-3:])}  ›  {html.escape(side)} "
+        f"{number}</b> {e(13, '⚡')}\n"
+        f"{e(8, '🟩')}{e(9, '🟩')}{e(10, '🟩')}{e(11, '🟩')}"
     )
+
+
+def premium_apk_caption(caption):
+    # Keep the admin's original caption and decorate it with the supplied
+    # Telegram custom emoji IDs. HTML escaping protects arbitrary caption text.
+    safe_caption = html.escape(caption.strip()) if caption and caption.strip() else (
+        "<b>KHELV WIN — PREMIUM APK</b>\n"
+        "🎉 5 verified wins reached. Session complete!"
+    )
+    top = " ".join(tg_emoji(eid, "👍" if i != 3 and i != 6 else "🍽")
+                   for i, eid in enumerate(APK_EMOJI_IDS[:4]))
+    bottom = " ".join(tg_emoji(eid, "👍" if i not in (2, 6) else "🍽")
+                      for i, eid in enumerate(APK_EMOJI_IDS[4:], start=4))
+    return f"{top}\n{safe_caption}\n{bottom}"
+
 
 
 # Fully randomized formula: coefficients AND constants are regenerated
@@ -655,7 +673,7 @@ async def result_monitor(app):
                     for chat_id in sorted(destination_chat_ids):
                         await app.bot.send_document(
                             chat_id, apk_file_id,
-                            caption=apk_caption or "🎉 Session complete — 5 wins reached!"
+                            caption=premium_apk_caption(apk_caption),\n                            parse_mode="HTML"
                         )
                     await app.bot.send_message(ADMIN_ID, "✅ 5 wins reached. APK broadcast sent; this session is closed.")
                 else:
@@ -758,7 +776,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                     if apk_file_id:
                         await context.bot.send_document(
                             chat_id, apk_file_id,
-                            caption=apk_caption or "🎉 Demo session complete — 5 wins reached!"
+                            caption=premium_apk_caption(apk_caption),\n                            parse_mode="HTML"
                         )
                         await context.bot.send_message(
                             ADMIN_ID, "✅ DEMO: 5 wins reached. APK sent; demo session closed."
