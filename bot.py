@@ -982,7 +982,6 @@ def main():
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("login_user", login_user))
-    app.add_handler(CommandHandler("cancel_login", cancel_login))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, login_text), group=1)
     app.add_handler(CommandHandler("stats", stats_command))
     app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop):-?\d+$"))
