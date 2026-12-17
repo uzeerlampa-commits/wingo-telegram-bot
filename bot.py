@@ -181,7 +181,7 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
 
 
 # KHELVIN experimental 10-term formula restored from the user's earlier version.
-FORMULA_TERMS = (7, -3, 5, 2, -9, 4, 8, -6, 1, -5)
+FORMULA_TERMS = (10, 9, 8, 7, 6, 5, 4, 3, 2, 1)
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "formula": 0, "fallback": 0}
 
@@ -402,36 +402,31 @@ def _predict_number(numbers, side, next_issue):
 
 
 def make_prediction(rows, next_issue=None):
-    global s1_period_counter
-    numbers = [result_digit(row) for row in rows]
-    numbers = [n for n in numbers if n is not None]
-    if not numbers:
-        side = random.choice(("BIG", "SMALL"))
-        digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
+    """Final KHELVIN 10-term weighted formula. Rows arrive newest-first."""
+    digits = [result_digit(row) for row in rows[:10]]
+    if len(digits) < 10 or any(d is None for d in digits):
         live_stats["fallback"] += 1
-        return side, digit
-    votes = []
-    pattern = _pattern_prediction(numbers[:12])
-    if pattern:
-        votes.append((pattern[0], pattern[1]))
-    rifu = _rifu_prediction(numbers[:12], s1_period_counter)
-    s1_period_counter = (s1_period_counter + 1) % 5
-    votes.append(rifu)
-    votes.append(_ultimate_prediction(numbers[:30]))
-    ratio = _ratio_prediction(numbers[:30])
-    if ratio:
-        votes.append(ratio)
-    two_level = _two_level_prediction(numbers[:10])
-    if two_level:
-        votes.append(two_level)
-    score_big = sum(conf for side, conf in votes if side == "BIG")
-    score_small = sum(conf for side, conf in votes if side == "SMALL")
-    side = "BIG" if score_big >= score_small else "SMALL"
-    total = score_big + score_small
-    confidence = min(99, round(max(score_big, score_small) / total * 100)) if total else 70
-    digit = _predict_number(numbers, side, next_issue or "0")
+        raise ValueError("10-term formula needs 10 valid settled results; prediction skipped")
+
+    # Recent results receive greater weight: 10, 9, ... 1.
+    score = sum(weight * (digit - 4.5)
+                for weight, digit in zip(FORMULA_TERMS, digits))
+    if score > 0:
+        side = "BIG"
+    elif score < 0:
+        side = "SMALL"
+    else:
+        # Deterministic tie-break from the newest settled digit.
+        side = "BIG" if digits[0] >= 5 else "SMALL"
+
+    # Derive the single number from all 10 terms, constrained to the chosen side.
+    number_code = sum((index + 1) * digit
+                      for index, digit in enumerate(digits)) % 5
+    digit = number_code + (5 if side == "BIG" else 0)
+
     live_stats["formula"] += 1
-    log.info("Prediction method=KHELVIN_10_TERM side=%s digit=%s confidence=%s votes=%s", side, digit, confidence, votes)
+    log.info("Prediction method=KHELVIN_FINAL_10_TERM score=%s side=%s digit=%s terms=%s",
+             score, side, digit, digits)
     return side, digit
 
 
@@ -461,7 +456,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload = await fetch_payload(session)
         result = backtest_history(rows_from(payload))
         await update.effective_message.reply_text(
-            "📊 KHELV WIN — 100-TERM FORMULA REPORT\n"
+            "📊 KHELV WIN — FINAL 10-TERM FORMULA REPORT\n"
             f"Historical backtest samples: {result['samples']}\n"
             f"Formula historical hit rate: {result['accuracy']:.1f}%\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
