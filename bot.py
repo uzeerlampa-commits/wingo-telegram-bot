@@ -180,36 +180,19 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# KHELVIN experimental 10-term formula restored from the user's earlier version.
-FORMULA_TERMS = (10, 9, 8, 7, 6, 5, 4, 3, 2, 1)
+# Uniform random prediction engine. No history weighting or pattern scoring.
+rng = random.SystemRandom()
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
-              "formula": 0, "fallback": 0}
-
-
-def formula_score(rows):
-    digits = [result_digit(row) for row in rows[:10]]
-    if len(digits) < 10 or any(d is None for d in digits):
-        return None
-    return sum(weight * (digit - 4.5)
-               for weight, digit in zip(FORMULA_TERMS, digits))
+              "random": 0}
 
 
 def make_prediction(rows, next_issue=None):
-    score = formula_score(rows)
-    if score is None:
-        live_stats["fallback"] += 1
-        side = random.choice(("BIG", "SMALL"))
-        method = "random-fallback-under-10-valid-results"
-    elif score == 0:
-        live_stats["formula"] += 1
-        side = random.choice(("BIG", "SMALL"))
-        method = "10-term-zero-score-tiebreak"
-    else:
-        live_stats["formula"] += 1
-        side = "BIG" if score > 0 else "SMALL"
-        method = "10-term-formula"
-    digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
-    log.info("Prediction method=%s score=%s side=%s digit=%s", method, score, side, digit)
+    """Choose BIG/SMALL uniformly, then choose a number from that side."""
+    side = rng.choice(("BIG", "SMALL"))
+    digit = rng.choice(range(5, 10)) if side == "BIG" else rng.choice(range(0, 5))
+    live_stats["random"] += 1
+    log.info("Prediction method=uniform-random side=%s digit=%s issue=%s",
+             side, digit, next_issue)
     return side, digit
 
 
@@ -401,50 +384,6 @@ def _predict_number(numbers, side, next_issue):
     return max(scored)[1]
 
 
-def make_prediction(rows, next_issue=None):
-    """Final KHELVIN 10-term weighted formula. Rows arrive newest-first."""
-    digits = [result_digit(row) for row in rows[:10]]
-    if len(digits) < 10 or any(d is None for d in digits):
-        live_stats["fallback"] += 1
-        raise ValueError("10-term formula needs 10 valid settled results; prediction skipped")
-
-    # Recent results receive greater weight: 10, 9, ... 1.
-    score = sum(weight * (digit - 4.5)
-                for weight, digit in zip(FORMULA_TERMS, digits))
-    if score > 0:
-        side = "BIG"
-    elif score < 0:
-        side = "SMALL"
-    else:
-        # Deterministic tie-break from the newest settled digit.
-        side = "BIG" if digits[0] >= 5 else "SMALL"
-
-    # Derive the single number from all 10 terms, constrained to the chosen side.
-    number_code = sum((index + 1) * digit
-                      for index, digit in enumerate(digits)) % 5
-    digit = number_code + (5 if side == "BIG" else 0)
-
-    live_stats["formula"] += 1
-    log.info("Prediction method=KHELVIN_FINAL_10_TERM score=%s side=%s digit=%s terms=%s",
-             score, side, digit, digits)
-    return side, digit
-
-
-def backtest_history(rows):
-    # For each historical target, only use the 10 results before it.
-    history = list(reversed(rows))
-    tested = hits = 0
-    for i in range(10, len(history)):
-        window = list(reversed(history[i-10:i]))
-        actual_digit = result_digit(history[i])
-        score = formula_score(window)
-        if actual_digit is None or score is None or score == 0:
-            continue
-        predicted = "BIG" if score > 0 else "SMALL"
-        actual = "BIG" if actual_digit >= 5 else "SMALL"
-        tested += 1
-        hits += int(predicted == actual)
-    return {"samples": tested, "accuracy": (hits / tested * 100) if tested else 0.0}
 
 
 
@@ -456,13 +395,11 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload = await fetch_payload(session)
         result = backtest_history(rows_from(payload))
         await update.effective_message.reply_text(
-            "📊 KHELV WIN — FINAL 10-TERM FORMULA REPORT\n"
-            f"Historical backtest samples: {result['samples']}\n"
-            f"Formula historical hit rate: {result['accuracy']:.1f}%\n\n"
+            "📊 KHELV WIN — RANDOM ENGINE REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"Formula predictions: {live_stats['formula']} | Random fallback: {live_stats['fallback']}\n\n"
-            "Experimental calculation only. Past results do not guarantee future outcomes."
+            f"Random predictions: {live_stats['random']}\n\n"
+            "Uniform random selection; each side has equal selection chance. Past results do not predict future outcomes."
         )
     except Exception as exc:
         log.exception("Formula backtest/stats failed")
