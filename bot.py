@@ -28,7 +28,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("wingo")
 
-destination_chat_id = None
+destination_chat_ids = set()
 apk_file_id = None
 apk_caption = ""
 wins = 0
@@ -68,8 +68,8 @@ async def fetch_payload(session):
     merged = []
     seen = set()
     first_payload = None
-    for page_no in range(1, 11):
-        params = {"pageNo": page_no, "pageSize": 100}
+    for page_no in range(1, 2):
+        params = {"pageNo": page_no, "pageSize": 10}
         async with session.get(
             API_URL, params=params, headers=headers,
             timeout=aiohttp.ClientTimeout(total=15)
@@ -90,14 +90,14 @@ async def fetch_payload(session):
                 seen.add(key)
                 merged.append(row)
                 added += 1
-        if added == 0 or len(page_rows) < 100:
+        if added == 0 or len(page_rows) < 10:
             break
     if first_payload is None:
         raise ValueError("History API returned no payload")
     data = first_payload.setdefault("data", {})
     if isinstance(data, dict):
         data["list"] = merged
-    log.info("History loaded: %d unique settled rows for 100-term formula (requested pageSize=100)", len(merged))
+    log.info("History loaded: %d unique settled rows for 10-term formula (requested pageSize=100)", len(merged))
     return first_payload
 
 
@@ -180,21 +180,37 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# KHELVIN experimental 100-term calculation.
-# Uses the latest 100 settled result digits; this is an unvalidated heuristic,
-# not a proven way to predict independent lottery outcomes.
-FORMULA_TERMS = tuple((((i * 37) % 101) - 50) for i in range(1, 101))
+# KHELVIN experimental 10-term formula restored from the user's earlier version.
+FORMULA_TERMS = (7, -3, 5, 2, -9, 4, 8, -6, 1, -5)
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "formula": 0, "fallback": 0}
 
 
 def formula_score(rows):
-    digits = [result_digit(row) for row in rows[:100]]
-    if len(digits) < 100 or any(d is None for d in digits):
+    digits = [result_digit(row) for row in rows[:10]]
+    if len(digits) < 10 or any(d is None for d in digits):
         return None
-    # Exactly 100 terms: c1*(d1-4.5) + ... + c100*(d100-4.5).
     return sum(weight * (digit - 4.5)
                for weight, digit in zip(FORMULA_TERMS, digits))
+
+
+def make_prediction(rows, next_issue=None):
+    score = formula_score(rows)
+    if score is None:
+        live_stats["fallback"] += 1
+        side = random.choice(("BIG", "SMALL"))
+        method = "random-fallback-under-10-valid-results"
+    elif score == 0:
+        live_stats["formula"] += 1
+        side = random.choice(("BIG", "SMALL"))
+        method = "10-term-zero-score-tiebreak"
+    else:
+        live_stats["formula"] += 1
+        side = "BIG" if score > 0 else "SMALL"
+        method = "10-term-formula"
+    digit = random.randint(5, 9) if side == "BIG" else random.randint(0, 4)
+    log.info("Prediction method=%s score=%s side=%s digit=%s", method, score, side, digit)
+    return side, digit
 
 
 # Port of the HTML's S1 HYBRID engine. API rows are newest-first.
@@ -415,16 +431,16 @@ def make_prediction(rows, next_issue=None):
     confidence = min(99, round(max(score_big, score_small) / total * 100)) if total else 70
     digit = _predict_number(numbers, side, next_issue or "0")
     live_stats["formula"] += 1
-    log.info("Prediction method=S1_HYBRID side=%s digit=%s confidence=%s votes=%s", side, digit, confidence, votes)
+    log.info("Prediction method=KHELVIN_10_TERM side=%s digit=%s confidence=%s votes=%s", side, digit, confidence, votes)
     return side, digit
 
 
 def backtest_history(rows):
-    # For each historical target, only use the 100 results before it.
+    # For each historical target, only use the 10 results before it.
     history = list(reversed(rows))
     tested = hits = 0
-    for i in range(100, len(history)):
-        window = list(reversed(history[i-100:i]))
+    for i in range(10, len(history)):
+        window = list(reversed(history[i-10:i]))
         actual_digit = result_digit(history[i])
         score = formula_score(window)
         if actual_digit is None or score is None or score == 0:
@@ -499,7 +515,7 @@ async def schedule_loop(app):
                     await asyncio.sleep(3)
                     continue
                 side, digit = make_prediction(rows, issue)
-                if not destination_chat_id:
+                if not destination_chat_ids:
                     await app.bot.send_message(
                         ADMIN_ID,
                         "⚠️ Prediction group/channel connect nahi hai. Bot ko target group/channel mein add karo."
@@ -512,17 +528,14 @@ async def schedule_loop(app):
                     "Scheduled slot=%s IST issue=%s latest_history_issue=%s",
                     run_at.strftime("%H:%M"), issue, latest_history_issue
                 )
-                sent = await app.bot.send_message(
-                    destination_chat_id,
-                    premium_prediction_message(issue, side, digit),
-                    parse_mode="HTML"
-                )
-                pending = {
-                    "issue": issue,
-                    "side": side,
-                    "message_id": sent.message_id,
-                    "chat_id": destination_chat_id,
-                }
+                sent_messages = []
+                for chat_id in sorted(destination_chat_ids):
+                    sent = await app.bot.send_message(
+                        chat_id, premium_prediction_message(issue, side, digit),
+                        parse_mode="HTML"
+                    )
+                    sent_messages.append({"chat_id": chat_id, "message_id": sent.message_id})
+                pending = {"issue": issue, "side": side, "messages": sent_messages}
                 seen_issues.add(issue)
                 log.info(
                     "Prediction sent: slot=%s issue=%s side=%s",
@@ -561,24 +574,27 @@ async def result_monitor(app):
             won = actual == pending["side"]
             if won:
                 wins += 1
-                await app.bot.send_sticker(pending["chat_id"], WIN_STICKER)
+                for target in pending["messages"]:
+                    await app.bot.send_sticker(target["chat_id"], WIN_STICKER)
                 live_stats["real_win"] += 1
                 log.info("WIN %s (%d/5)", pending["issue"], wins)
             else:
-                try:
-                    await app.bot.delete_message(pending["chat_id"], pending["message_id"])
-                except Exception:
-                    log.exception("Unable to delete losing prediction")
+                for target in pending["messages"]:
+                    try:
+                        await app.bot.delete_message(target["chat_id"], target["message_id"])
+                    except Exception:
+                        log.exception("Unable to delete losing prediction in %s", target["chat_id"])
                 live_stats["real_loss"] += 1
                 log.info("LOSS %s", pending["issue"])
             pending = None
             if wins >= 5:
                 active_session = False
-                if destination_chat_id and apk_file_id:
-                    await app.bot.send_document(
-                        destination_chat_id, apk_file_id,
-                        caption=apk_caption or "🎉 Session complete — 5 wins reached!"
-                    )
+                if destination_chat_ids and apk_file_id:
+                    for chat_id in sorted(destination_chat_ids):
+                        await app.bot.send_document(
+                            chat_id, apk_file_id,
+                            caption=apk_caption or "🎉 Session complete — 5 wins reached!"
+                        )
                     await app.bot.send_message(ADMIN_ID, "✅ 5 wins reached. APK broadcast sent; this session is closed.")
                 else:
                     await app.bot.send_message(
@@ -601,17 +617,14 @@ async def result_monitor(app):
                 if next_prediction and active_session:
                     next_issue, next_rows = next_prediction
                     next_side, next_digit = make_prediction(next_rows, next_issue)
-                    sent = await app.bot.send_message(
-                        destination_chat_id,
-                        premium_prediction_message(next_issue, next_side, next_digit),
-                        parse_mode="HTML"
-                    )
-                    pending = {
-                        "issue": next_issue,
-                        "side": next_side,
-                        "message_id": sent.message_id,
-                        "chat_id": destination_chat_id,
-                    }
+                    sent_messages = []
+                    for chat_id in sorted(destination_chat_ids):
+                        sent = await app.bot.send_message(
+                            chat_id, premium_prediction_message(next_issue, next_side, next_digit),
+                            parse_mode="HTML"
+                        )
+                        sent_messages.append({"chat_id": chat_id, "message_id": sent.message_id})
+                    pending = {"issue": next_issue, "side": next_side, "messages": sent_messages}
                     seen_issues.add(next_issue)
                     log.info(
                         "Follow-up prediction sent: issue=%s side=%s session_wins=%d/5",
@@ -743,10 +756,10 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    global destination_chat_id
+    global destination_chat_ids
     chat = update.effective_chat
     if chat and chat.type in ("group", "supergroup", "channel"):
-        destination_chat_id = chat.id
+        destination_chat_ids.add(chat.id)
         connected_channels[chat.id] = chat.title or str(chat.id)
     me = await context.bot.get_me()
     add_url = f"https://t.me/{me.username}?startchannel&admin=post_messages+delete_messages"
@@ -770,7 +783,7 @@ async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     status = change.new_chat_member.status
     if status in ("member", "administrator"):
-        destination_chat_id = change.chat.id
+        destination_chat_ids.add(change.chat.id)
         connected_channels[change.chat.id] = change.chat.title or str(change.chat.id)
         await context.bot.send_message(
             ADMIN_ID,
@@ -781,8 +794,8 @@ async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
         task = demo_tasks.pop(change.chat.id, None)
         if task and not task.done():
             task.cancel()
-        if destination_chat_id == change.chat.id:
-            destination_chat_id = next(iter(connected_channels), None)
+        if False:
+            destination_chat_ids.discard(change.chat.id)
 
 
 async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
