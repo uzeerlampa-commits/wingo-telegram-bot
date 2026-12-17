@@ -180,18 +180,18 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
     )
 
 
-# Uniform random prediction engine. No history weighting or pattern scoring.
+# Secure random prediction engine. No weighted history, patterns, or result-based scoring.
 rng = random.SystemRandom()
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "random": 0}
 
 
 def make_prediction(rows, next_issue=None):
-    """Choose BIG/SMALL uniformly, then choose a number from that side."""
-    side = rng.choice(("BIG", "SMALL"))
-    digit = rng.choice(range(5, 10)) if side == "BIG" else rng.choice(range(0, 5))
+    """Draw one secure random digit; derive its matching BIG/SMALL side."""
+    digit = rng.randrange(10)
+    side = "BIG" if digit >= 5 else "SMALL"
     live_stats["random"] += 1
-    log.info("Prediction method=uniform-random side=%s digit=%s issue=%s",
+    log.info("Prediction method=secure-random-digit side=%s digit=%s issue=%s",
              side, digit, next_issue)
     return side, digit
 
