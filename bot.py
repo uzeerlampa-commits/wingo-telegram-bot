@@ -4,6 +4,11 @@ import math
 import html
 import os
 import random
+import io
+
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+import qrcode
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -21,6 +26,10 @@ API_URL = os.getenv(
     "https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json",
 )
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6574431448"))
+TELEGRAM_API_ID = int(os.getenv("TELEGRAM_API_ID", "0") or "0")
+TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH", "")
+TELEGRAM_SESSION = os.getenv("TELEGRAM_SESSION", "")
+user_client = None
 WIN_STICKER = "CAACAgUAAxkBAAEJkg9rIZFtHq57Wdr7z-T1u-mzmEOxIwACShgAAoDd6VaX7VD3ytuFdz0E"
 SCHEDULE = [(8, 30), (11, 0), (15, 0), (19, 0), (22, 0)]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -837,6 +846,47 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("ℹ️ Is channel mein Demo running nahi hai.")
 
 
+async def login_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Create a Telegram QR login for the owner's own account."""
+    global user_client
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        return
+    if not TELEGRAM_API_ID or not TELEGRAM_API_HASH:
+        await update.effective_message.reply_text("Set TELEGRAM_API_ID and TELEGRAM_API_HASH in Railway Variables first.")
+        return
+    if TELEGRAM_SESSION:
+        await update.effective_message.reply_text("TELEGRAM_SESSION is already configured. Restart the service to connect it.")
+        return
+    try:
+        client = TelegramClient(StringSession(), TELEGRAM_API_ID, TELEGRAM_API_HASH)
+        await client.connect()
+        qr = await client.qr_login()
+        qr_img = qrcode.make(qr.url)
+        bio = io.BytesIO()
+        bio.name = "telegram_login_qr.png"
+        qr_img.save(bio, format="PNG")
+        bio.seek(0)
+        await update.effective_message.reply_photo(
+            photo=bio,
+            caption="Scan this QR in Telegram: Settings → Devices → Link Desktop Device. Keep this QR private. It expires shortly; run /login_user again if it expires."
+        )
+        try:
+            await qr.wait(timeout=120)
+        except Exception as exc:
+            await update.effective_message.reply_text(f"QR login not completed: {type(exc).__name__}. Run /login_user again.")
+            await client.disconnect()
+            return
+        session_string = client.session.save()
+        await client.disconnect()
+        await update.effective_message.reply_text(
+            "QR login successful. For security, copy the session string below directly into Railway Variables as TELEGRAM_SESSION, then delete this message. Never share it with anyone.\n\n"
+            + session_string
+        )
+    except Exception:
+        log.exception("Telegram QR login failed")
+        await update.effective_message.reply_text("QR login failed. Check API ID/HASH and try /login_user again.")
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global destination_chat_ids
     chat = update.effective_chat
@@ -900,6 +950,7 @@ def main():
     token = os.environ["BOT_TOKEN"]
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("login_user", login_user))
     app.add_handler(CommandHandler("stats", stats_command))
     app.add_handler(CallbackQueryHandler(demo_buttons, pattern=r"^demo_(start|stop):-?\d+$"))
     app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
