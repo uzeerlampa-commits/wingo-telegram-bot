@@ -777,7 +777,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    global destination_chat_id
+    global destination_chat_ids
     change = update.my_chat_member
     if not change or change.chat.type not in ("group", "supergroup", "channel"):
         return
@@ -794,8 +794,7 @@ async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
         task = demo_tasks.pop(change.chat.id, None)
         if task and not task.done():
             task.cancel()
-        if False:
-            destination_chat_ids.discard(change.chat.id)
+        destination_chat_ids.discard(change.chat.id)
 
 
 async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
