@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import html
 import os
 import random
@@ -187,6 +188,37 @@ live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "random": 0}
 
 
+def _random_trig_value():
+    """Evaluate a randomly selected trig function at a fresh random angle."""
+    function_name = rng.choice(("sin", "cos", "tan", "cot", "sec", "cosec"))
+    angle_degrees = rng.randint(1, 359)
+    angle = math.radians(angle_degrees)
+    sine, cosine = math.sin(angle), math.cos(angle)
+    if function_name == "sin":
+        value = sine
+    elif function_name == "cos":
+        value = cosine
+    elif function_name == "tan":
+        value = max(-10.0, min(10.0, math.tan(angle)))
+    elif function_name == "cot":
+        value = max(-10.0, min(10.0, cosine / (sine if abs(sine) > 1e-6 else (1e-6 if sine >= 0 else -1e-6))))
+    elif function_name == "sec":
+        value = max(-10.0, min(10.0, 1.0 / (cosine if abs(cosine) > 1e-6 else (1e-6 if cosine >= 0 else -1e-6))))
+    else:
+        value = max(-10.0, min(10.0, 1.0 / (sine if abs(sine) > 1e-6 else (1e-6 if sine >= 0 else -1e-6))))
+    operator = rng.choice(("+", "-", "*", "/"))
+    constant = rng.uniform(-5.0, 5.0)
+    if operator == "+":
+        result = value + constant
+    elif operator == "-":
+        result = value - constant
+    elif operator == "*":
+        result = value * constant
+    else:
+        result = value / (constant if abs(constant) > 0.1 else (0.1 if constant >= 0 else -0.1))
+    return max(-20.0, min(20.0, result)), function_name, angle_degrees, operator, constant
+
+
 def make_prediction(rows, next_issue=None):
     """Generate a fresh formula with random coefficients, constants and windows."""
     numbers = [result_digit(row) for row in rows]
@@ -228,6 +260,7 @@ def make_prediction(rows, next_issue=None):
 
     # Signals are history-derived; every coefficient and additive constant
     # is newly sampled for this single prediction.
+    trig_terms = [_random_trig_value() for _ in range(rng.randint(2, 5))]
     signals = [
         last,
         sum(recent_short) / len(recent_short),
@@ -236,6 +269,7 @@ def make_prediction(rows, next_issue=None):
         1 if alternations >= alternation_threshold else -1,
         1 if numbers[0] % 2 else -1,
         1 if numbers[0] >= high_digit_threshold else -1,
+        *[term[0] for term in trig_terms],
     ]
     coefficients = [
         rng.choice((-1, 1)) * rng.randint(1, 12) for _ in signals
@@ -245,11 +279,12 @@ def make_prediction(rows, next_issue=None):
 
     # Independently randomize number-selection coefficients and constants.
     candidates = list(range(5, 10)) if side == "BIG" else list(range(0, 5))
+    number_trig = _random_trig_value()
     number_coefficients = [
-        rng.choice((-1, 1)) * rng.randint(1, 12) for _ in range(4)
+        rng.choice((-1, 1)) * rng.randint(1, 12) for _ in range(5)
     ]
     number_constants = [
-        rng.randint(-6, 6) for _ in range(4)
+        rng.randint(-6, 6) for _ in range(5)
     ]
     recent = numbers[:number_window]
     scored = []
@@ -266,6 +301,7 @@ def make_prediction(rows, next_issue=None):
             frequency,
             parity_match,
             distance_score,
+            number_trig[0] * (candidate + 1),
         )
         score = sum(
             coefficient * feature + constant
@@ -282,11 +318,13 @@ def make_prediction(rows, next_issue=None):
     log.info(
         "Prediction method=fully-randomized-formula issue=%s side=%s digit=%s "
         "side_coefficients=%s number_coefficients=%s score_bias=%s "
-        "number_constants=%s windows=%s thresholds=%s",
+        "number_constants=%s windows=%s thresholds=%s trig_terms=%s number_trig=%s",
         next_issue, side, digit, coefficients, number_coefficients,
         score_bias, number_constants,
         (short_window, long_window, alternation_window, number_window),
-        (alternation_threshold, streak_parity_constant, high_digit_threshold, gap_cap, distance_constant)
+        (alternation_threshold, streak_parity_constant, high_digit_threshold, gap_cap, distance_constant),
+        [(name, angle, op, round(constant, 3)) for _, name, angle, op, constant in trig_terms],
+        (number_trig[1], number_trig[2], number_trig[3], round(number_trig[4], 3))
     )
     return side, digit
 
