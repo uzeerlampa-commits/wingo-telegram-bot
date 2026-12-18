@@ -217,101 +217,12 @@ def _weighted_rate(values, decay=0.94):
 
 
 def make_prediction(rows=None, next_issue=None):
-    """Experimental ensemble using settled API history and several math methods."""
-    numbers = [result_digit(row) for row in (rows or [])]
-    numbers = [n for n in numbers if n is not None][:100]
-    if len(numbers) < 10:
-        raise ValueError("At least 10 settled API results are required")
-
-    sides = [1 if n >= 5 else 0 for n in numbers]  # 1=BIG, 0=SMALL
-    recent = sides[:20]
-    medium = sides[:50]
-    overall_big = sum(sides) / len(sides)
-
-    # 1) Bayesian-smoothed probability (Beta prior).
-    bayes_big = (sum(sides) + 5.0) / (len(sides) + 10.0)
-
-    # 2) Recency-weighted statistics at multiple horizons.
-    recent_big = _weighted_rate(recent)
-    medium_big = _weighted_rate(medium, 0.97)
-
-    # 3) First-order Markov transition probability with Laplace smoothing.
-    transition = [sides[i + 1] for i in range(len(sides) - 1)
-                  if sides[i] == sides[0]]
-    markov_big = (sum(transition) + 1.0) / (len(transition) + 2.0)
-
-    # 4) Current streak as a weak, bounded feature (not a rule).
-    streak = 1
-    for value in sides[1:]:
-        if value != sides[0]:
-            break
-        streak += 1
-    streak_signal = 1.0 - sides[0] if streak >= 3 else overall_big
-
-    # 5) Entropy measures whether recent outcomes are balanced or concentrated.
-    p = _clamp(recent_big, 1e-9, 1.0 - 1e-9)
-    entropy = -(p * math.log2(p) + (1.0 - p) * math.log2(1.0 - p))
-    entropy_confidence = 1.0 - entropy  # high only when recent outcomes are concentrated
-
-    # 6) Trigonometric and modular features from target issue digits.
-    issue_digits = "".join(ch for ch in str(next_issue or "") if ch.isdigit())
-    issue_value = int(issue_digits[-6:]) if issue_digits else int(numbers[0])
-    angle = math.radians(issue_value % 360)
-    trig_signal = 0.5 + 0.5 * math.tanh(
-        math.sin(angle) + math.cos(angle) + 0.5 * math.sin(2 * angle)
-    )
-    modular_signal = ((issue_value % 10) + (issue_value % 7) / 7.0) / 10.0
-
-    # 7) A calibrated ensemble score around 0.5. Every component is bounded.
-    components = [
-        (bayes_big, 0.25),
-        (recent_big, 0.25),
-        (medium_big, 0.15),
-        (markov_big, 0.15),
-        (streak_signal, 0.05),
-        (trig_signal, 0.10),
-        (modular_signal, 0.05),
-    ]
-    big_probability = sum(value * weight for value, weight in components)
-    big_probability = _clamp(big_probability)
-    side = "BIG" if big_probability >= 0.5 else "SMALL"
-
-    # 8) Choose the digit within the selected side using smoothed frequency,
-    # conditional transitions and recency-weighted digit probability.
-    candidates = range(5, 10) if side == "BIG" else range(0, 5)
-    recent_digits = numbers[:50]
-    next_digit_counts = [numbers[i + 1] for i in range(len(numbers) - 1)
-                         if numbers[i] == numbers[0]]
-    digit_scores = {}
-    for candidate in candidates:
-        raw_count = sum(1 for value in numbers if value == candidate)
-        bayes_digit = (raw_count + 1.0) / (len(numbers) + 10.0)
-        weighted_digit = _weighted_rate(
-            [1.0 if value == candidate else 0.0 for value in recent_digits]
-        )
-        conditional_digit = (
-            next_digit_counts.count(candidate) + 1.0
-        ) / (len(next_digit_counts) + 10.0)
-        # Issue modular residue breaks ties deterministically without randomness.
-        residue_bonus = 0.01 if candidate == (issue_value % 10) else 0.0
-        digit_scores[candidate] = (
-            0.45 * bayes_digit + 0.35 * weighted_digit +
-            0.20 * conditional_digit + residue_bonus
-        )
-    digit = max(candidates, key=lambda value: (digit_scores[value], -value))
-
+    """Choose BIG/SMALL and a matching digit uniformly at random."""
+    rng = random.SystemRandom()
+    side = rng.choice(("BIG", "SMALL"))
+    digit = rng.choice(range(5, 10) if side == "BIG" else range(0, 5))
     live_stats["math_predictions"] += 1
-    log.info(
-        "Prediction method=math-ensemble issue=%s BIG_probability=%.4f "
-        "components=%s entropy=%.4f streak=%d side=%s digit=%d digit_scores=%s",
-        next_issue, big_probability,
-        {name: round(value, 4) for name, value in {
-            "bayes": bayes_big, "recent": recent_big, "medium": medium_big,
-            "markov": markov_big, "trig": trig_signal, "modular": modular_signal
-        }.items()},
-        entropy, streak, side, digit,
-        {k: round(v, 6) for k, v in digit_scores.items()}
-    )
+    log.info("Prediction method=random issue=%s side=%s digit=%d", next_issue, side, digit)
     return side, digit
 
 
@@ -320,14 +231,14 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await update.effective_message.reply_text(
-            "🧮 KHELV WIN — MATHEMATICAL ENGINE REPORT\n\n"
+            "🧮 KHELV WIN — RANDOM PREDICTION REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"Mathematical ensemble predictions: {live_stats['math_predictions']}\n\n"
-            "Predictions combine API history, Bayesian probability, weighted statistics, Markov transitions, entropy, trigonometry and modular arithmetic. Experimental only; no guaranteed predictive edge."
+            f"Random predictions: {live_stats['math_predictions']}\n\n"
+            "Each new prediction randomly selects BIG or SMALL, then randomly selects one matching digit. Random outcomes have no guaranteed win rate."
         )
     except Exception as exc:
-        log.exception("Random engine stats failed")
+        log.exception("Random prediction stats failed")
         await update.effective_message.reply_text(f"⚠️ Stats fetch failed: {exc}")
 
 
