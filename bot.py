@@ -217,79 +217,22 @@ def _weighted_rate(values, decay=0.94):
 
 
 def make_prediction(rows=None, next_issue=None):
-    """
-    Trend-biased random picker.
-    Recent API outcomes influence the side probabilities, but the final choice
-    remains stochastic. This does not guarantee or establish a higher win rate.
-    """
-    rng = random.SystemRandom()
-    numbers = [result_digit(row) for row in (rows or [])]
-    numbers = [n for n in numbers if n is not None][:100]
+    """Direct Python equivalent of the user's Java Math.random() logic."""
+    trend_value = random.randrange(10)  # 0 through 9
+    if trend_value % 2 == 0:
+        side = "BIG"
+    else:
+        side = "SMALL"
 
-    if len(numbers) < 5:
-        side = rng.choice(("BIG", "SMALL"))
-        digit = rng.choice(range(5, 10) if side == "BIG" else range(0, 5))
-        live_stats["math_predictions"] += 1
-        log.info("Prediction method=random-fallback issue=%s side=%s digit=%d",
-                 next_issue, side, digit)
-        return side, digit
-
-    # Convert the latest settled digits to BIG=1 / SMALL=0.
-    sides = [1 if value >= 5 else 0 for value in numbers]
-
-    # Recency-weighted trend: the newest observations contribute more.
-    def weighted_rate(values, decay):
-        weights = [decay ** index for index in range(len(values))]
-        total_weight = sum(weights)
-        if not total_weight:
-            return 0.5
-        return sum(value * weight for value, weight in zip(values, weights)) / total_weight
-
-    recent_10 = weighted_rate(sides[:10], 0.82)
-    recent_25 = weighted_rate(sides[:25], 0.93)
-    recent_50 = weighted_rate(sides[:50], 0.975)
-    overall = sum(sides) / len(sides)
-
-    # Short streak is a weak input, not an instruction to always follow/reverse it.
-    streak = 1
-    for value in sides[1:]:
-        if value != sides[0]:
-            break
-        streak += 1
-    streak_signal = 0.56 if sides[0] == 1 else 0.44
-    if streak >= 3:
-        streak_signal = 0.53 if sides[0] == 1 else 0.47
-
-    # Blend history into a mild probability tilt around 50/50.
-    trend_score = (
-        0.35 * recent_10 +
-        0.25 * recent_25 +
-        0.15 * recent_50 +
-        0.15 * overall +
-        0.10 * streak_signal
-    )
-    big_probability = max(0.35, min(0.65, 0.5 + (trend_score - 0.5) * 0.55))
-
-    # Stochastic choice: history nudges the odds; it does not force the result.
-    side = "BIG" if rng.random() < big_probability else "SMALL"
-    allowed = list(range(5, 10)) if side == "BIG" else list(range(0, 5))
-
-    # Select a digit randomly, with a small recency/frequency bias.
-    recent_digits = numbers[:30]
-    weights = []
-    for candidate in allowed:
-        count_all = numbers.count(candidate)
-        count_recent = recent_digits.count(candidate)
-        weight = 1.0 + (0.12 * count_all) + (0.20 * count_recent)
-        weights.append(weight)
-    digit = rng.choices(allowed, weights=weights, k=1)[0]
+    if side == "BIG":
+        digit = random.randrange(5, 10)  # 5 through 9
+    else:
+        digit = random.randrange(0, 5)   # 0 through 4
 
     live_stats["math_predictions"] += 1
     log.info(
-        "Prediction method=trend-biased-random issue=%s BIG_probability=%.3f "
-        "recent10=%.3f recent25=%.3f recent50=%.3f streak=%d side=%s digit=%d",
-        next_issue, big_probability, recent_10, recent_25, recent_50,
-        streak, side, digit
+        "Prediction method=java-style-random issue=%s trend_value=%d side=%s digit=%d",
+        next_issue, trend_value, side, digit
     )
     return side, digit
 
@@ -299,11 +242,11 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await update.effective_message.reply_text(
-            "🧮 KHELV WIN — TREND-RANDOM PREDICTION REPORT\n\n"
+            "🧮 KHELV WIN — RANDOM PREDICTION REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
             f"Random predictions: {live_stats['math_predictions']}\n\n"
-            "Each prediction uses recent API history for a mild trend-weighted random BIG/SMALL choice, then randomly selects a matching digit with a small frequency bias. This is experimental and cannot guarantee wins."
+            "Each prediction uses the requested Java-style random logic: a random value from 0 to 9 selects BIG or SMALL by even/odd, then a matching digit is selected randomly. No win rate is guaranteed."
         )
     except Exception as exc:
         log.exception("Random prediction stats failed")
