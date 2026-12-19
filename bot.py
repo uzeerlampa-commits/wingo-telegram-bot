@@ -4,6 +4,7 @@ import math
 import html
 import os
 import random
+import subprocess
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -217,12 +218,25 @@ def _weighted_rate(values, decay=0.94):
 
 
 def make_prediction(rows=None, next_issue=None):
-    """Port of RandomPredictionEngine.generatePrediction()."""
-    number = random.randrange(10)  # Java: random.nextInt(10)
-    side = "BIG" if number >= 5 else "SMALL"
+    """Use the complete, unchanged 2,000-line Java RandomPredictionEngine."""
+    try:
+        completed = subprocess.run(
+            ["java", "-cp", "build", "PredictionBridge"],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+        prediction = completed.stdout.strip().split()
+        if len(prediction) != 2 or prediction[0].lower() not in ("big", "small"):
+            raise ValueError(f"Unexpected Java prediction: {completed.stdout!r}")
+        side = prediction[0].upper()
+        number = int(prediction[1])
+        if not 0 <= number <= 9 or (side == "BIG") != (number >= 5):
+            raise ValueError(f"Inconsistent Java prediction: {completed.stdout!r}")
+    except Exception:
+        log.exception("The Java RandomPredictionEngine failed; prediction skipped")
+        raise
     live_stats["math_predictions"] += 1
     log.info(
-        "Prediction method=RandomPredictionEngine issue=%s side=%s digit=%d",
+        "Prediction method=FULL_2000_LINE_JAVA_ENGINE issue=%s side=%s digit=%d",
         next_issue, side, number
     )
     return side, number
