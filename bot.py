@@ -217,23 +217,13 @@ def _weighted_rate(values, decay=0.94):
 
 
 def make_prediction(rows=None, next_issue=None):
-    """Direct Python equivalent of the user's Java Math.random() logic."""
-    trend_value = random.randrange(10)  # 0 through 9
-    if trend_value % 2 == 0:
-        side = "BIG"
-    else:
-        side = "SMALL"
-
-    if side == "BIG":
-        digit = random.randrange(5, 10)  # 5 through 9
-    else:
-        digit = random.randrange(0, 5)   # 0 through 4
-
+    """50/50 smart-random selection with a matching number range."""
+    trend_value = random.randrange(100)
+    side = "SMALL" if trend_value < 50 else "BIG"
+    digit = random.randrange(5) if side == "SMALL" else 5 + random.randrange(5)
     live_stats["math_predictions"] += 1
-    log.info(
-        "Prediction method=java-style-random issue=%s trend_value=%d side=%s digit=%d",
-        next_issue, trend_value, side, digit
-    )
+    log.info("Prediction method=smart-random issue=%s trend=%d side=%s digit=%d",
+             next_issue, trend_value, side, digit)
     return side, digit
 
 
