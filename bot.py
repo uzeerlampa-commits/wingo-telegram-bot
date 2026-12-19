@@ -4,7 +4,7 @@ import math
 import html
 import os
 import random
-import subprocess
+from RandomPredictionEngine_2000 import RandomPredictionEngine
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -205,6 +205,8 @@ def premium_apk_caption(caption):
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "math_predictions": 0}
 
+prediction_engine = RandomPredictionEngine()
+
 
 def _clamp(value, low=0.0, high=1.0):
     return max(low, min(high, value))
@@ -218,25 +220,18 @@ def _weighted_rate(values, decay=0.94):
 
 
 def make_prediction(rows=None, next_issue=None):
-    """Use the complete, unchanged 2,000-line Java RandomPredictionEngine."""
-    try:
-        completed = subprocess.run(
-            ["java", "-cp", "build", "PredictionBridge"],
-            check=True, capture_output=True, text=True, timeout=10,
-        )
-        prediction = completed.stdout.strip().split()
-        if len(prediction) != 2 or prediction[0].lower() not in ("big", "small"):
-            raise ValueError(f"Unexpected Java prediction: {completed.stdout!r}")
-        side = prediction[0].upper()
-        number = int(prediction[1])
-        if not 0 <= number <= 9 or (side == "BIG") != (number >= 5):
-            raise ValueError(f"Inconsistent Java prediction: {completed.stdout!r}")
-    except Exception:
-        log.exception("The Java RandomPredictionEngine failed; prediction skipped")
-        raise
+    """Use the user's complete, unchanged 2,000-line Python prediction engine."""
+    result = prediction_engine.generate_prediction()
+    parts = result.strip().split()
+    if len(parts) != 2 or parts[0].lower() not in ("big", "small"):
+        raise ValueError(f"Unexpected prediction from 2,000-line engine: {result!r}")
+    side = parts[0].upper()
+    number = int(parts[1])
+    if not 0 <= number <= 9 or (side == "BIG") != (number >= 5):
+        raise ValueError(f"Inconsistent prediction from 2,000-line engine: {result!r}")
     live_stats["math_predictions"] += 1
     log.info(
-        "Prediction method=FULL_2000_LINE_JAVA_ENGINE issue=%s side=%s digit=%d",
+        "Prediction method=FULL_2000_LINE_PYTHON_ENGINE issue=%s side=%s digit=%d",
         next_issue, side, number
     )
     return side, number
