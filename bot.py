@@ -217,14 +217,15 @@ def _weighted_rate(values, decay=0.94):
 
 
 def make_prediction(rows=None, next_issue=None):
-    """50/50 smart-random selection with a matching number range."""
-    trend_value = random.randrange(100)
-    side = "SMALL" if trend_value < 50 else "BIG"
-    digit = random.randrange(5) if side == "SMALL" else 5 + random.randrange(5)
+    """Port of RandomPredictionEngine.generatePrediction()."""
+    number = random.randrange(10)  # Java: random.nextInt(10)
+    side = "BIG" if number >= 5 else "SMALL"
     live_stats["math_predictions"] += 1
-    log.info("Prediction method=smart-random issue=%s trend=%d side=%s digit=%d",
-             next_issue, trend_value, side, digit)
-    return side, digit
+    log.info(
+        "Prediction method=RandomPredictionEngine issue=%s side=%s digit=%d",
+        next_issue, side, number
+    )
+    return side, number
 
 
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
