@@ -328,6 +328,18 @@ class HybridEngine:
             "record": record,
         }
 
+
+    def abandon_pending(self) -> None:
+        """Clear an unresolved in-memory prediction after a process restart.
+
+        The recovery level is retained; the caller must fetch fresh API history
+        and create a new prediction for a new issue.
+        """
+        if self.state.last_prediction:
+            self.metrics["pending_abandoned_on_restart"] += 1
+            self.state.last_prediction = None
+            self._save_state()
+
     def report(self) -> dict[str, Any]:
         total = self.state.wins + self.state.losses
         return {
