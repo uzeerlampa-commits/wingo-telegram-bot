@@ -431,7 +431,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 continue
 
             demo_seen_issues.add(issue)
-            side, digit = make_prediction(rows, issue)
+            side, digit = make_prediction(rows, issue, demo_engine)
             sent = await context.bot.send_message(
                 chat_id,
                 premium_prediction_message(issue, side, digit, demo=True),
@@ -461,14 +461,14 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                     demo_wins += 1
                     live_stats["demo_win"] += 1
                     await context.bot.send_sticker(chat_id, WIN_STICKER)
-                    log.info("DEMO WIN issue=%s predicted=%s actual=%s (%d/5)", issue, side, actual_side, demo_wins)
+                    log.info("DEMO WIN issue=%s predicted=%s actual=%s reset_level=%d (%d/5)", issue, side, actual_side, demo_resolution["next_level"], demo_wins)
                 else:
                     try:
                         await context.bot.delete_message(chat_id, sent.message_id)
                     except Exception:
                         log.exception("Unable to delete demo losing prediction")
                     live_stats["demo_loss"] += 1
-                    log.info("DEMO LOSS issue=%s predicted=%s actual=%s (%d/5)", issue, side, actual_side, demo_wins)
+                    log.info("DEMO LOSS issue=%s predicted=%s actual=%s next_level=%d (%d/5)", issue, side, actual_side, demo_resolution["next_level"], demo_wins)
                 if demo_wins >= 5:
                     if apk_file_id:
                         await context.bot.send_document(
