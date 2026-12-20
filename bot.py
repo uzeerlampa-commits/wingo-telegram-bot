@@ -3,8 +3,7 @@ import logging
 import math
 import html
 import os
-import random
-from RandomPredictionEngine_2000 import RandomPredictionEngine
+from hybrid_engine import HybridEngine
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -205,7 +204,7 @@ def premium_apk_caption(caption):
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "math_predictions": 0}
 
-prediction_engine = RandomPredictionEngine()
+prediction_engine = HybridEngine(state_path="hybrid_state.json")
 
 
 def _clamp(value, low=0.0, high=1.0):
@@ -219,21 +218,15 @@ def _weighted_rate(values, decay=0.94):
     return sum(v * w for v, w in zip(values, weights)) / sum(weights)
 
 
-def make_prediction(rows=None, next_issue=None):
-    """Use the user's complete, unchanged 2,000-line Python prediction engine."""
-    result = prediction_engine.generate_prediction()
-    parts = result.strip().split()
-    if len(parts) != 2 or parts[0].lower() not in ("big", "small"):
-        raise ValueError(f"Unexpected prediction from 2,000-line engine: {result!r}")
-    side = parts[0].upper()
-    number = int(parts[1])
+def make_prediction(rows=None, next_issue=None, engine=None):
+    """Run the identical hybrid analysis pipeline at the current recovery level."""
+    active_engine = engine or prediction_engine
+    result = active_engine.predict(rows or [], str(next_issue or ""))
+    side, number = result.side, result.digit
     if not 0 <= number <= 9 or (side == "BIG") != (number >= 5):
-        raise ValueError(f"Inconsistent prediction from 2,000-line engine: {result!r}")
+        raise ValueError(f"Hybrid engine returned inconsistent prediction: {result!r}")
     live_stats["math_predictions"] += 1
-    log.info(
-        "Prediction method=FULL_2000_LINE_PYTHON_ENGINE issue=%s side=%s digit=%d",
-        next_issue, side, number
-    )
+    log.info("Prediction method=HYBRID level=%d issue=%s side=%s digit=%d confidence_gap=%.4f", result.level, next_issue, side, number, result.confidence)
     return side, number
 
 
@@ -249,7 +242,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Each prediction uses the requested Java-style random logic: a random value from 0 to 9 selects BIG or SMALL by even/odd, then a matching digit is selected randomly. No win rate is guaranteed."
         )
     except Exception as exc:
-        log.exception("Random prediction stats failed")
+        log.exception("Hybrid prediction stats failed")
         await update.effective_message.reply_text(f"⚠️ Stats fetch failed: {exc}")
 
 
@@ -293,7 +286,7 @@ async def schedule_loop(app):
                     active_session = False
                     await asyncio.sleep(3)
                     continue
-                side, digit = make_prediction(rows, issue)
+                side, digit = make_prediction(rows, issue, prediction_engine)
                 if not destination_chat_ids:
                     await app.bot.send_message(
                         ADMIN_ID,
@@ -365,6 +358,8 @@ async def result_monitor(app):
                         log.exception("Unable to delete losing prediction in %s", target["chat_id"])
                 live_stats["real_loss"] += 1
                 log.info("LOSS %s", pending["issue"])
+            resolution = prediction_engine.resolve(won, pending["issue"])
+            log.info("HYBRID resolution=%s level_used=%d next_level=%d", resolution["outcome"], resolution["level_used"], resolution["next_level"])
             pending = None
             if wins >= 5:
                 active_session = False
@@ -396,7 +391,7 @@ async def result_monitor(app):
                         break
                 if next_prediction and active_session:
                     next_issue, next_rows = next_prediction
-                    next_side, next_digit = make_prediction(next_rows, next_issue)
+                    next_side, next_digit = make_prediction(next_rows, next_issue, prediction_engine)
                     sent_messages = []
                     for chat_id in sorted(destination_chat_ids):
                         sent = await app.bot.send_message(
@@ -420,6 +415,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
     """Run an independent demo session; five demo wins send the saved APK."""
     demo_wins = 0
     demo_seen_issues = set()
+    demo_engine = HybridEngine()
     while True:
         try:
             async with aiohttp.ClientSession() as session:
@@ -441,7 +437,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-            log.info("Demo prediction sent: issue=%s method=math-ensemble side=%s", issue, side)
+            log.info("Demo prediction sent: issue=%s level=%d method=hybrid side=%s", issue, demo_engine.level, side)
 
             # Wait for this exact issue to appear in settled API history.
             while True:
@@ -460,6 +456,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 if actual_digit is None:
                     continue
                 actual_side = "BIG" if actual_digit >= 5 else "SMALL"
+                demo_resolution = demo_engine.resolve(actual_side == side, issue)
                 if actual_side == side:
                     demo_wins += 1
                     live_stats["demo_win"] += 1
