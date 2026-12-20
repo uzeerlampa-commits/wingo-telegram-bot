@@ -361,7 +361,14 @@ async def result_monitor(app):
             resolution = prediction_engine.resolve(won, pending["issue"])
             log.info("HYBRID resolution=%s level_used=%d next_level=%d", resolution["outcome"], resolution["level_used"], resolution["next_level"])
             pending = None
-            if wins >= 5:
+            if resolution["cycle_closed"]:
+                active_session = False
+                await app.bot.send_message(
+                    ADMIN_ID,
+                    "⛔ Real session cycle closed: Level 4 loss. The next scheduled session will start again at Level 1."
+                )
+                log.info("REAL CYCLE CLOSED after Level 4 loss")
+            elif wins >= 5:
                 active_session = False
                 if destination_chat_ids and apk_file_id:
                     for chat_id in sorted(destination_chat_ids):
@@ -469,6 +476,13 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                         log.exception("Unable to delete demo losing prediction")
                     live_stats["demo_loss"] += 1
                     log.info("DEMO LOSS issue=%s predicted=%s actual=%s next_level=%d (%d/5)", issue, side, actual_side, demo_resolution["next_level"], demo_wins)
+                if demo_resolution["cycle_closed"]:
+                    await context.bot.send_message(
+                        chat_id,
+                        "⛔ Demo cycle closed: Level 4 loss. Start a new demo session to begin again at Level 1."
+                    )
+                    log.info("DEMO CYCLE CLOSED after Level 4 loss")
+                    return
                 if demo_wins >= 5:
                     if apk_file_id:
                         await context.bot.send_document(
