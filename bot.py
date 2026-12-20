@@ -235,11 +235,11 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await update.effective_message.reply_text(
-            "🧮 KHELV WIN — RANDOM PREDICTION REPORT\n\n"
+            "🧮 AKM S4 ULTIMATE — S1 PREDICTION REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"Random predictions: {live_stats['math_predictions']}\n\n"
-            "Each prediction uses the requested Java-style random logic: a random value from 0 to 9 selects BIG or SMALL by even/odd, then a matching digit is selected randomly. No win rate is guaranteed."
+            f"AKM S1 predictions: {live_stats['math_predictions']}\n\n"
+            "Engine: PATTERN + RIFU + ULTIMATE + 30-RATIO + 2-LEVEL-FIXED + API-TREND digit. Same logic at Levels 1–4; outcomes are not guaranteed."
         )
     except Exception as exc:
         log.exception("Hybrid prediction stats failed")
