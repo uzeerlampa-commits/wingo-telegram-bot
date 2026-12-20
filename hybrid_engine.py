@@ -368,3 +368,527 @@ class HybridEngine:
                 "streak_context", "volatility", "entropy", "digit_frequency",
             ],
         }
+
+# ---------------------------------------------------------------------------
+# REAL ENGINE VALIDATION, HISTORY DIAGNOSTICS, AND OFFLINE BACKTESTING
+# These utilities inspect the same prediction pipeline. They do not introduce
+# a different algorithm at Levels 2, 3, or 4.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class HistoryDiagnostics:
+    """Descriptive checks for an API history snapshot."""
+
+    valid_rows: int
+    invalid_rows: int
+    duplicate_issues: int
+    missing_issues: int
+    newest_issue: Optional[str]
+    oldest_issue: Optional[str]
+    digit_counts: dict[int, int]
+    side_counts: dict[str, int]
+    side_switches: int
+    volatility: float
+    entropy: float
+    warnings: list[str]
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class BacktestTrade:
+    """One chronological, out-of-sample backtest observation."""
+
+    issue: str
+    predicted_side: str
+    actual_side: str
+    predicted_digit: int
+    actual_digit: int
+    correct_side: bool
+    correct_digit: bool
+    sample_size: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class HybridHistoryTools:
+    """Read-only helpers for validating and describing settled API history."""
+
+    @staticmethod
+    def inspect(rows: Sequence[Any]) -> HistoryDiagnostics:
+        valid: list[tuple[Optional[str], int]] = []
+        invalid = 0
+        duplicate = 0
+        missing = 0
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                invalid += 1
+                continue
+            issue = _issue(row)
+            if issue is None:
+                missing += 1
+            elif issue in seen:
+                duplicate += 1
+                continue
+            else:
+                seen.add(issue)
+            digit = _digit(row)
+            if digit is None or digit < 0 or digit > 9:
+                invalid += 1
+                continue
+            valid.append((issue, digit))
+        digits = [item[1] for item in valid]
+        sides = [_side(value) for value in digits]
+        switches = sum(a != b for a, b in zip(sides, sides[1:]))
+        side_counts = Counter(sides)
+        warnings: list[str] = []
+        if len(valid) < 20:
+            warnings.append("History contains fewer than 20 valid settled rows.")
+        if invalid:
+            warnings.append(f"{invalid} rows have invalid result digits or row shapes.")
+        if duplicate:
+            warnings.append(f"{duplicate} duplicate issue rows were ignored.")
+        if missing:
+            warnings.append(f"{missing} rows do not contain an issue identifier.")
+        if len(side_counts) < 2 and digits:
+            warnings.append("All valid rows currently belong to one side; this is descriptive only.")
+        return HistoryDiagnostics(
+            valid_rows=len(valid),
+            invalid_rows=invalid,
+            duplicate_issues=duplicate,
+            missing_issues=missing,
+            newest_issue=valid[0][0] if valid else None,
+            oldest_issue=valid[-1][0] if valid else None,
+            digit_counts=dict(Counter(digits)),
+            side_counts=dict(side_counts),
+            side_switches=switches,
+            volatility=round(switches / max(1, len(sides) - 1), 6),
+            entropy=round(_entropy(side_counts), 6),
+            warnings=warnings,
+        )
+
+    @staticmethod
+    def validate_issue_order(rows: Sequence[Any]) -> dict[str, Any]:
+        """Check numeric issue ordering without changing or sorting API rows."""
+        issues = [_issue(row) for row in rows if isinstance(row, dict)]
+        present = [value for value in issues if value is not None]
+        numeric = [int(value) for value in present if value.isdigit()]
+        numeric_only = len(numeric) == len(present)
+        descending = all(a >= b for a, b in zip(numeric, numeric[1:])) if numeric_only else None
+        duplicates = len(present) - len(set(present))
+        return {
+            "rows": len(rows),
+            "issues_found": len(present),
+            "numeric_issues": numeric_only,
+            "newest_first": descending,
+            "duplicate_issue_count": duplicates,
+            "safe_to_use": bool(present) and duplicates == 0,
+        }
+
+    @staticmethod
+    def rolling_side_rates(numbers: Sequence[int], windows: Sequence[int] = (5, 10, 20, 50)) -> dict[str, Any]:
+        """Return descriptive rates for several recent windows."""
+        output: dict[str, Any] = {}
+        for window in windows:
+            if window <= 0:
+                continue
+            sample = list(numbers[:window])
+            big = sum(1 for number in sample if _side(number) == BIG)
+            total = len(sample)
+            output[str(window)] = {
+                "sample_size": total,
+                "big_rate": round(big / total, 6) if total else None,
+                "small_rate": round((total - big) / total, 6) if total else None,
+            }
+        return output
+
+    @staticmethod
+    def digit_distribution(numbers: Sequence[int]) -> dict[str, Any]:
+        """Describe digit distribution with smoothed relative frequencies."""
+        counts = Counter(number for number in numbers if 0 <= number <= 9)
+        total = sum(counts.values())
+        denominator = total + 10
+        return {
+            "sample_size": total,
+            "counts": {str(number): counts[number] for number in range(10)},
+            "smoothed_rates": {
+                str(number): round((counts[number] + 1) / denominator, 6)
+                for number in range(10)
+            },
+        }
+
+    @staticmethod
+    def longest_runs(numbers: Sequence[int]) -> dict[str, Any]:
+        """Find the longest BIG and SMALL runs in the supplied sequence."""
+        result = {BIG: 0, SMALL: 0}
+        current_side: Optional[str] = None
+        current_length = 0
+        for number in numbers:
+            side = _side(number)
+            if side == current_side:
+                current_length += 1
+            else:
+                current_side = side
+                current_length = 1
+            result[side] = max(result[side], current_length)
+        return result
+
+    @staticmethod
+    def gap_since_side(numbers: Sequence[int]) -> dict[str, Optional[int]]:
+        """Count observations since the most recent appearance of each side."""
+        output: dict[str, Optional[int]] = {}
+        for side in (BIG, SMALL):
+            try:
+                output[side] = next(
+                    index for index, number in enumerate(numbers) if _side(number) == side
+                )
+            except StopIteration:
+                output[side] = None
+        return output
+
+    @staticmethod
+    def transition_matrix(numbers: Sequence[int]) -> dict[str, dict[str, int]]:
+        """Return the observed first-order transition counts."""
+        matrix = {
+            BIG: {BIG: 0, SMALL: 0},
+            SMALL: {BIG: 0, SMALL: 0},
+        }
+        for previous, current in zip(numbers[1:], numbers[:-1]):
+            matrix[_side(previous)][_side(current)] += 1
+        return matrix
+
+    @staticmethod
+    def confidence_label(gap: float) -> str:
+        """Use cautious descriptive labels; never describe a prediction as certain."""
+        value = _clamp(float(gap))
+        if value < 0.05:
+            return "very_low_separation"
+        if value < 0.15:
+            return "low_separation"
+        if value < 0.30:
+            return "moderate_separation"
+        return "high_separation_not_a_win_probability"
+
+    @staticmethod
+    def compare_windows(numbers: Sequence[int]) -> dict[str, Any]:
+        """Compare the same descriptive side rate over short and long windows."""
+        windows = (5, 10, 20, 40, 80)
+        rates = HybridHistoryTools.rolling_side_rates(numbers, windows)
+        available = [
+            (int(key), value["big_rate"])
+            for key, value in rates.items()
+            if value["big_rate"] is not None
+        ]
+        drift = None
+        if len(available) >= 2:
+            drift = round(available[0][1] - available[-1][1], 6)
+        return {"windows": rates, "short_minus_long_big_rate": drift}
+
+    @staticmethod
+    def result_consistency(rows: Sequence[Any]) -> dict[str, Any]:
+        """Check whether rows expose the fields expected by the live adapter."""
+        field_counts = Counter()
+        valid = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for key in ("number", "result", "openNumber"):
+                if key in row and row[key] is not None:
+                    field_counts[key] += 1
+                    break
+            else:
+                continue
+            if _digit(row) is not None:
+                valid += 1
+        return {
+            "rows": len(rows),
+            "recognized_result_fields": dict(field_counts),
+            "valid_digit_rows": valid,
+            "valid_ratio": round(valid / len(rows), 6) if rows else 0.0,
+        }
+
+
+class HybridBacktester:
+    """Chronological evaluation using only history available before each row.
+
+    Backtesting is descriptive and is not a promise about future performance.
+    Each test point uses a fresh engine with the exact same weighted formula.
+    """
+
+    def __init__(self, minimum_history: int = 20, maximum_points: int = 300):
+        self.minimum_history = max(5, int(minimum_history))
+        self.maximum_points = max(1, int(maximum_points))
+
+    def run(self, rows: Sequence[Any]) -> dict[str, Any]:
+        clean_rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            issue = _issue(row)
+            digit = _digit(row)
+            if issue is None or digit is None or issue in seen:
+                continue
+            seen.add(issue)
+            clean_rows.append(row)
+        # API is newest-first. Reverse it to evaluate strictly forward in time.
+        chronological = list(reversed(clean_rows))
+        start = max(self.minimum_history, len(chronological) - self.maximum_points)
+        trades: list[BacktestTrade] = []
+        for index in range(start, len(chronological)):
+            history = list(reversed(chronological[:index]))
+            target = chronological[index]
+            actual_digit = _digit(target)
+            issue = _issue(target)
+            if actual_digit is None or issue is None:
+                continue
+            engine = HybridEngine(seed=17)
+            try:
+                prediction = engine.predict(history, f"backtest-{issue}")
+            except (ValueError, TypeError):
+                continue
+            actual_side = _side(actual_digit)
+            trades.append(BacktestTrade(
+                issue=issue,
+                predicted_side=prediction.side,
+                actual_side=actual_side,
+                predicted_digit=prediction.digit,
+                actual_digit=actual_digit,
+                correct_side=prediction.side == actual_side,
+                correct_digit=prediction.digit == actual_digit,
+                sample_size=prediction.analysis["sample_size"],
+            ))
+        total = len(trades)
+        side_wins = sum(item.correct_side for item in trades)
+        digit_wins = sum(item.correct_digit for item in trades)
+        return {
+            "observations": total,
+            "side_correct": side_wins,
+            "side_accuracy": round(side_wins / total, 6) if total else None,
+            "digit_correct": digit_wins,
+            "digit_accuracy": round(digit_wins / total, 6) if total else None,
+            "method": "same_hybrid_formula_all_levels",
+            "chronological_out_of_sample": True,
+            "warning": "Historical accuracy is not a guarantee of future outcomes.",
+            "trades": [item.as_dict() for item in trades],
+        }
+
+
+class HybridEngineDiagnostics:
+    """Diagnostics facade for the production real-prediction engine."""
+
+    @staticmethod
+    def inspect_engine(engine: HybridEngine) -> dict[str, Any]:
+        report = engine.report()
+        health = engine.health()
+        return {
+            "health": health,
+            "report": report,
+            "state_invariants": {
+                "level_in_range": 1 <= engine.state.level <= LEVEL_LIMIT,
+                "pending_issue_matches_last_issue": (
+                    not engine.state.last_prediction
+                    or str(engine.state.last_prediction.get("issue"))
+                    == str(engine.state.last_issue)
+                ),
+                "pending_level_in_range": (
+                    not engine.state.last_prediction
+                    or 1 <= int(engine.state.last_prediction.get("level", 0)) <= LEVEL_LIMIT
+                ),
+                "cycle_closed_flag": bool(engine.state.stopped_after_level_four),
+            },
+        }
+
+    @staticmethod
+    def verify_cycle_transitions() -> dict[str, Any]:
+        """Exercise every state transition without network access or real wagers."""
+        rows = [
+            {"issueNumber": str(900000000000 - index), "number": index % 10}
+            for index in range(80)
+        ]
+        engine = HybridEngine(seed=7)
+        observed: list[dict[str, Any]] = []
+        for expected_level in range(1, LEVEL_LIMIT + 1):
+            issue = f"dry-run-{expected_level}"
+            prediction = engine.predict(rows, issue)
+            if prediction.level != expected_level:
+                raise AssertionError(
+                    f"Expected level {expected_level}, got {prediction.level}"
+                )
+            result = engine.resolve(False, issue)
+            observed.append(result)
+        if not observed[-1]["cycle_closed"]:
+            raise AssertionError("Level four loss did not close the cycle")
+        next_prediction = engine.predict(rows, "dry-run-new-cycle")
+        if next_prediction.level != 1:
+            raise AssertionError("New cycle did not restart at Level one")
+        win_result = engine.resolve(True, "dry-run-new-cycle")
+        if win_result["next_level"] != 1:
+            raise AssertionError("A win did not reset the engine to Level one")
+        return {
+            "ok": True,
+            "transitions": observed,
+            "new_cycle_level": next_prediction.level,
+            "win_reset_level": win_result["next_level"],
+        }
+
+    @staticmethod
+    def validate_prediction(prediction: Prediction) -> dict[str, Any]:
+        errors: list[str] = []
+        if prediction.side not in (BIG, SMALL):
+            errors.append("side must be BIG or SMALL")
+        if not 0 <= prediction.digit <= 9:
+            errors.append("digit must be between zero and nine")
+        if prediction.side in (BIG, SMALL):
+            if (prediction.side == BIG) != (prediction.digit >= 5):
+                errors.append("digit does not match predicted side")
+        if not 1 <= prediction.level <= LEVEL_LIMIT:
+            errors.append("level must be between one and four")
+        if not prediction.issue:
+            errors.append("issue must not be empty")
+        if not 0.0 <= prediction.confidence <= 1.0:
+            errors.append("confidence gap must be between zero and one")
+        return {"ok": not errors, "errors": errors}
+
+    @staticmethod
+    def summarize_outcomes(outcomes: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """Produce per-level descriptive results without mixing demo sessions."""
+        levels: dict[str, dict[str, int]] = {
+            str(level): {"wins": 0, "losses": 0, "total": 0}
+            for level in range(1, LEVEL_LIMIT + 1)
+        }
+        for item in outcomes:
+            level = str(item.get("level", ""))
+            if level not in levels:
+                continue
+            bucket = levels[level]
+            bucket["total"] += 1
+            bucket["wins" if item.get("won") else "losses"] += 1
+        for bucket in levels.values():
+            bucket["win_rate"] = (
+                round(bucket["wins"] / bucket["total"], 6)
+                if bucket["total"] else None
+            )
+        return {"levels": levels, "total_outcomes": sum(v["total"] for v in levels.values())}
+
+    @staticmethod
+    def export_snapshot(engine: HybridEngine) -> dict[str, Any]:
+        """Return a JSON-safe diagnostic snapshot without exposing secrets."""
+        return {
+            "engine": "single-hybrid-four-level",
+            "level_limit": LEVEL_LIMIT,
+            "history_limit": HISTORY_LIMIT,
+            "state": asdict(engine.state),
+            "metrics": dict(engine.metrics),
+            "outcomes": engine.outcomes[-100:],
+            "health": engine.health(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+
+def validate_history_payload(payload: Any) -> dict[str, Any]:
+    """Validate the outer response shape before passing rows to the engine."""
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "API payload must be a JSON object", "rows": []}
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "API payload is missing the data object", "rows": []}
+    rows = data.get("list", data.get("records", []))
+    if not isinstance(rows, list):
+        return {"ok": False, "error": "API history list is not an array", "rows": []}
+    diagnostics = HybridHistoryTools.inspect(rows)
+    if diagnostics.valid_rows == 0:
+        return {
+            "ok": False,
+            "error": "API history contains no valid settled digits",
+            "rows": [],
+            "diagnostics": diagnostics.as_dict(),
+        }
+    return {
+        "ok": True,
+        "error": None,
+        "rows": rows,
+        "diagnostics": diagnostics.as_dict(),
+    }
+
+
+def explain_prediction(prediction: Prediction) -> dict[str, Any]:
+    """Build a compact, user-safe explanation of the engine's selected side."""
+    validation = HybridEngineDiagnostics.validate_prediction(prediction)
+    analysis = prediction.analysis
+    chosen = prediction.side
+    other = SMALL if chosen == BIG else BIG
+    return {
+        "valid": validation["ok"],
+        "validation_errors": validation["errors"],
+        "issue": prediction.issue,
+        "level": prediction.level,
+        "side": chosen,
+        "digit": prediction.digit,
+        "score_for_side": analysis.get(f"score_{chosen.lower()}"),
+        "score_for_other_side": analysis.get(f"score_{other.lower()}"),
+        "confidence_label": HybridHistoryTools.confidence_label(prediction.confidence),
+        "sample_size": analysis.get("sample_size", 0),
+        "features": [
+            "recency_weighting",
+            "frequency_smoothing",
+            "markov_transition",
+            "streak_context",
+            "volatility",
+            "entropy",
+            "digit_frequency",
+        ],
+        "warning": "Scores are heuristic comparisons, not calibrated probabilities.",
+    }
+
+
+def engine_configuration() -> dict[str, Any]:
+    """Expose stable configuration values for support and deployment checks."""
+    return {
+        "engine_name": "single-hybrid-four-level",
+        "level_limit": LEVEL_LIMIT,
+        "history_limit": HISTORY_LIMIT,
+        "same_formula_at_every_level": True,
+        "side_threshold": 5,
+        "weights": {
+            "recency": 0.35,
+            "frequency": 0.30,
+            "transition": 0.25,
+            "streak": 0.10,
+        },
+        "supports_persistent_state": True,
+        "supports_offline_backtest": True,
+        "supports_cycle_transition_self_test": True,
+        "win_guarantee": False,
+    }
+
+
+def run_engine_self_check() -> dict[str, Any]:
+    """Fast deterministic smoke test suitable for a deployment health check."""
+    cycle = HybridEngineDiagnostics.verify_cycle_transitions()
+    sample = [
+        {"issueNumber": str(1000 - index), "number": (index * 7) % 10}
+        for index in range(100)
+    ]
+    engine = HybridEngine(seed=123)
+    prediction = engine.predict(sample, "self-check-issue")
+    validation = HybridEngineDiagnostics.validate_prediction(prediction)
+    if not validation["ok"]:
+        raise AssertionError(validation["errors"])
+    diagnostics = HybridHistoryTools.inspect(sample)
+    if diagnostics.valid_rows != 100:
+        raise AssertionError("History parser did not retain all sample rows")
+    payload_check = validate_history_payload({"data": {"list": sample}})
+    if not payload_check["ok"]:
+        raise AssertionError(payload_check.get("error"))
+    return {
+        "ok": True,
+        "cycle_test": cycle["ok"],
+        "prediction_test": validation,
+        "history_rows": diagnostics.valid_rows,
+        "payload_test": payload_check["ok"],
+        "configuration": engine_configuration(),
+    }
