@@ -3,7 +3,7 @@ import logging
 import math
 import html
 import os
-from hybrid_engine import HybridEngine
+from random_prediction_engine import RandomPredictionEngine
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -204,7 +204,7 @@ def premium_apk_caption(caption):
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "math_predictions": 0}
 
-prediction_engine = HybridEngine(state_path="hybrid_state.json")
+prediction_engine = RandomPredictionEngine()
 
 
 def _clamp(value, low=0.0, high=1.0):
@@ -219,14 +219,14 @@ def _weighted_rate(values, decay=0.94):
 
 
 def make_prediction(rows=None, next_issue=None, engine=None):
-    """Run the identical hybrid analysis pipeline at the current recovery level."""
+    """Run a uniform random BIG/SMALL + digit prediction."""
     active_engine = engine or prediction_engine
     result = active_engine.predict(rows or [], str(next_issue or ""))
     side, number = result.side, result.digit
     if not 0 <= number <= 9 or (side == "BIG") != (number >= 5):
         raise ValueError(f"Hybrid engine returned inconsistent prediction: {result!r}")
     live_stats["math_predictions"] += 1
-    log.info("Prediction method=HYBRID level=%d issue=%s side=%s digit=%d confidence_gap=%.4f", result.level, next_issue, side, number, result.confidence)
+    log.info("Prediction method=RANDOM issue=%s side=%s digit=%d", next_issue, side, number)
     return side, number
 
 
@@ -235,11 +235,11 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         await update.effective_message.reply_text(
-            "🧮 AKM S4 ULTIMATE — S1 PREDICTION REPORT\n\n"
+            "🎲 RANDOM PREDICTION REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"AKM S1 predictions: {live_stats['math_predictions']}\n\n"
-            "Engine: PATTERN + RIFU + ULTIMATE + 30-RATIO + 2-LEVEL-FIXED + API-TREND digit. Same logic at Levels 1–4; outcomes are not guaranteed."
+            f"Random predictions: {live_stats['math_predictions']}\n\n"
+            "Engine: Uniform random digit 0–9; BIG for 5–9, SMALL for 0–4. Outcomes are not guaranteed."
         )
     except Exception as exc:
         log.exception("Hybrid prediction stats failed")
@@ -359,7 +359,7 @@ async def result_monitor(app):
                 live_stats["real_loss"] += 1
                 log.info("LOSS %s", pending["issue"])
             resolution = prediction_engine.resolve(won, pending["issue"])
-            log.info("HYBRID resolution=%s level_used=%d next_level=%d", resolution["outcome"], resolution["level_used"], resolution["next_level"])
+            log.info("RANDOM resolution=%s", resolution["outcome"])
             pending = None
             if resolution["cycle_closed"]:
                 active_session = False
@@ -422,7 +422,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
     """Run an independent demo session; five demo wins send the saved APK."""
     demo_wins = 0
     demo_seen_issues = set()
-    demo_engine = HybridEngine()
+    demo_engine = RandomPredictionEngine()
     while True:
         try:
             async with aiohttp.ClientSession() as session:
@@ -444,7 +444,7 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-            log.info("Demo prediction sent: issue=%s level=%d method=hybrid side=%s", issue, demo_engine.level, side)
+            log.info("Demo prediction sent: issue=%s method=random side=%s", issue, side)
 
             # Wait for this exact issue to appear in settled API history.
             while True:
@@ -602,7 +602,7 @@ async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_init(app):
-    # Keep the recovery level, but discard an unresolved in-memory item after restart.
+    # Discard an unresolved in-memory prediction after restart.
     prediction_engine.abandon_pending()
     asyncio.create_task(schedule_loop(app))
     asyncio.create_task(result_monitor(app))
