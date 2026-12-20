@@ -602,6 +602,8 @@ async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_init(app):
+    # Keep the recovery level, but discard an unresolved in-memory item after restart.
+    prediction_engine.abandon_pending()
     asyncio.create_task(schedule_loop(app))
     asyncio.create_task(result_monitor(app))
 
