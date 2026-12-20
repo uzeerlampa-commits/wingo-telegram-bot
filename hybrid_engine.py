@@ -892,3 +892,140 @@ def run_engine_self_check() -> dict[str, Any]:
         "payload_test": payload_check["ok"],
         "configuration": engine_configuration(),
     }
+
+class HybridPerformanceAudit:
+    """Statistical audit helpers for completed REAL-engine observations.
+
+    This class does not feed back into prediction selection. Its purpose is
+    to make live performance measurable without changing the shared formula.
+    """
+
+    @staticmethod
+    def streak_summary(outcomes: Sequence[dict[str, Any]]) -> dict[str, int]:
+        current_win = 0
+        current_loss = 0
+        longest_win = 0
+        longest_loss = 0
+        for item in outcomes:
+            won = bool(item.get("won"))
+            if won:
+                current_win += 1
+                current_loss = 0
+            else:
+                current_loss += 1
+                current_win = 0
+            longest_win = max(longest_win, current_win)
+            longest_loss = max(longest_loss, current_loss)
+        return {
+            "current_win_streak": current_win,
+            "current_loss_streak": current_loss,
+            "longest_win_streak": longest_win,
+            "longest_loss_streak": longest_loss,
+        }
+
+    @staticmethod
+    def level_distribution(outcomes: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        counts = Counter(int(item.get("level", 0)) for item in outcomes)
+        total = sum(counts.values())
+        return {
+            "counts": {str(level): counts[level] for level in range(1, LEVEL_LIMIT + 1)},
+            "shares": {
+                str(level): round(counts[level] / total, 6) if total else None
+                for level in range(1, LEVEL_LIMIT + 1)
+            },
+            "unknown_level_records": counts[0] + sum(
+                count for level, count in counts.items()
+                if level < 0 or level > LEVEL_LIMIT
+            ),
+        }
+
+    @staticmethod
+    def calibration_buckets(
+        observations: Sequence[dict[str, Any]],
+        bucket_size: int = 10,
+    ) -> dict[str, Any]:
+        """Summarize score gaps by decile-like buckets, not as true probabilities."""
+        size = max(1, int(bucket_size))
+        buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in observations:
+            try:
+                gap = _clamp(float(item.get("confidence", 0.0)))
+            except (TypeError, ValueError):
+                continue
+            bucket_index = min(99, int(gap * 100 // size) * size)
+            buckets[f"{bucket_index:02d}-{min(100, bucket_index + size):02d}"].append(item)
+        result = {}
+        for name, values in sorted(buckets.items()):
+            total = len(values)
+            wins_count = sum(bool(value.get("won")) for value in values)
+            result[name] = {
+                "count": total,
+                "observed_win_fraction": round(wins_count / total, 6) if total else None,
+            }
+        return {
+            "buckets": result,
+            "warning": "Confidence gap is a score difference, not a calibrated probability.",
+        }
+
+    @staticmethod
+    def issue_audit(outcomes: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        issues = [
+            str(item.get("issue"))
+            for item in outcomes
+            if item.get("issue") is not None
+        ]
+        duplicates = len(issues) - len(set(issues))
+        return {
+            "records": len(issues),
+            "unique_issues": len(set(issues)),
+            "duplicate_issue_records": duplicates,
+            "duplicate_free": duplicates == 0,
+        }
+
+    @staticmethod
+    def full_audit(engine: HybridEngine) -> dict[str, Any]:
+        outcomes = list(engine.outcomes)
+        summary = HybridEngineDiagnostics.summarize_outcomes(outcomes)
+        return {
+            "engine": engine_configuration(),
+            "performance": summary,
+            "streaks": HybridPerformanceAudit.streak_summary(outcomes),
+            "level_distribution": HybridPerformanceAudit.level_distribution(outcomes),
+            "issue_integrity": HybridPerformanceAudit.issue_audit(outcomes),
+            "state_integrity": HybridEngineDiagnostics.inspect_engine(engine)["state_invariants"],
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "interpretation": (
+                "Historical observations describe prior results only; they do not "
+                "guarantee the next outcome or justify increasing a stake."
+            ),
+        }
+
+    @staticmethod
+    def compare_level_outcomes(
+        outcomes: Sequence[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Compare outcomes by level while preserving the shared prediction method."""
+        grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for item in outcomes:
+            try:
+                level = int(item.get("level", 0))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= level <= LEVEL_LIMIT:
+                grouped[level].append(item)
+        comparison = {}
+        for level in range(1, LEVEL_LIMIT + 1):
+            group = grouped[level]
+            count = len(group)
+            wins_count = sum(bool(item.get("won")) for item in group)
+            comparison[str(level)] = {
+                "observations": count,
+                "wins": wins_count,
+                "losses": count - wins_count,
+                "observed_win_fraction": round(wins_count / count, 6) if count else None,
+            }
+        return {
+            "levels": comparison,
+            "same_prediction_formula": True,
+            "warning": "Level comparisons are descriptive and may be affected by small samples.",
+        }
