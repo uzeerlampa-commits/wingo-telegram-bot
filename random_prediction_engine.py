@@ -5,6 +5,8 @@ with BIG for 5-9 and SMALL for 0-4. Only the supplied core behavior is
 implemented here; unavailable additional methods are not fabricated.
 """
 import random
+import os
+import requests
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -39,10 +41,19 @@ class RandomPredictionEngine:
             raise ValueError("A target issue is required")
         if self.pending is not None:
             raise ValueError("Previous prediction is still pending")
-        raw = self.generate_prediction()
-        side_text, digit_text = raw.split()
-        side = "BIG" if side_text == "Big" else "SMALL"
-        result = Prediction(str(issue), side, int(digit_text))
+        base_url = os.getenv("PREDICTION_BACKEND_URL", "").rstrip("/")
+        api_key = os.getenv("PREDICTION_BACKEND_KEY", "")
+        if not base_url:
+            raise RuntimeError("PREDICTION_BACKEND_URL is not configured")
+        response = requests.get(f"{base_url}/predict", params={"issue": str(issue)},
+                                headers={"X-API-Key": api_key}, timeout=20)
+        response.raise_for_status()
+        data = response.json()
+        side = str(data["side"]).upper()
+        digit = int(data["digit"])
+        if side not in ("BIG", "SMALL") or not 0 <= digit <= 9:
+            raise ValueError("Backend returned an invalid prediction")
+        result = Prediction(str(issue), side, digit, 1, float(data.get("confidence", 0.0)))
         self.pending = result
         return result
 
