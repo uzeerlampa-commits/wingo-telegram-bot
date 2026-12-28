@@ -14,3 +14,5 @@ services:
         value: "6574431448"
       - key: HISTORY_API_URL
         value: https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json
+      - key: PREDICTION_API_URL
+        value: https://sxmpromaxh11.ai.studio/api/analyze?interval=1m&key=DXDX-7B9A42-C2EE28-C3CB54
