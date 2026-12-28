@@ -28,6 +28,10 @@ WIN_STICKER = os.getenv(
     "WIN_STICKER",
     "CAACAgUAAxkBAAEJkg9rIZFtHq57Wdr7z-T1u-mzmEOxIwACShgAAoDd6VaX7VD3ytuFdz0E",
 )
+LOSS_STICKER = os.getenv(
+    "LOSS_STICKER",
+    "CAACAgUAAxkBAAEKSFRrMfkggpx1nVYCvjoInZGaHGq2YwACHRcAAhKx8Fah4U2FG5MN_j0E",
+)
 SCHEDULE = [(8, 30), (11, 0), (15, 0), (19, 0), (22, 0)]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -389,6 +393,11 @@ async def result_monitor(app):
             else:
                 for msg in pending["messages"]:
                     try:
+                        await app.bot.send_sticker(msg["chat_id"], LOSS_STICKER)
+                    except Exception as exc:
+                        log.exception("Loss sticker failed in %s", msg["chat_id"])
+                        await notify_admin(app, f"⚠️ Loss sticker failed in {msg['chat_id']}: {exc}")
+                    try:
                         await app.bot.send_message(
                             msg["chat_id"],
                             f"❌ PERIOD {html.escape(pending['issue'][-3:])}: LOSS"
@@ -510,6 +519,11 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                         await context.bot.send_message(ADMIN_ID, f"⚠️ Demo sticker failed: {exc}")
                     log.info("DEMO WIN issue=%s (%d/5)", issue, demo_wins)
                 else:
+                    try:
+                        await context.bot.send_sticker(chat_id, LOSS_STICKER)
+                    except Exception as exc:
+                        log.exception("Demo loss sticker failed")
+                        await context.bot.send_message(ADMIN_ID, f"⚠️ Demo loss sticker failed: {exc}")
                     try:
                         await context.bot.send_message(
                             chat_id, f"❌ PERIOD {html.escape(issue[-3:])}: LOSS"
