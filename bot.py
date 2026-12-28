@@ -20,6 +20,10 @@ API_URL = os.getenv(
     "HISTORY_API_URL",
     "https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json",
 )
+PREDICTION_API_URL = os.getenv(
+    "PREDICTION_API_URL",
+    "https://sxmpromaxh11.ai.studio/api/analyze?interval=1m&key=DXDX-7B9A42-C2EE28-C3CB54",
+)
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6574431448"))
 WIN_STICKER = "CAACAgUAAxkBAAEJkg9rIZFtHq57Wdr7z-T1u-mzmEOxIwACShgAAoDd6VaX7VD3ytuFdz0E"
 SCHEDULE = [(8, 30), (11, 0), (15, 0), (19, 0), (22, 0)]
@@ -100,6 +104,43 @@ async def fetch_payload(session):
         data["list"] = merged
     log.info("History loaded: %d unique settled rows for 10-term formula (requested pageSize=100)", len(merged))
     return first_payload
+
+
+async def fetch_external_prediction(session):
+    """Fetch prediction from the DEATHMARK API."""
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "application/json, text/plain, */*",
+    }
+    async with session.get(
+        PREDICTION_API_URL, headers=headers,
+        timeout=aiohttp.ClientTimeout(total=15)
+    ) as response:
+        response.raise_for_status()
+        payload = await response.json(content_type=None)
+    if not isinstance(payload, dict):
+        raise ValueError("Unexpected prediction API response")
+    period = payload.get("Period number") or payload.get("period") or payload.get("issue")
+    side = payload.get("Prediction") or payload.get("prediction")
+    numbers = payload.get("Number") or payload.get("number") or []
+    if not period or not side:
+        raise ValueError(f"Prediction API missing fields: {payload!r}")
+    side = str(side).strip().upper()
+    if side not in ("BIG", "SMALL"):
+        raise ValueError(f"Invalid prediction side: {side!r}")
+    # Pick a digit from the returned number list that matches the side.
+    digit = None
+    if isinstance(numbers, list) and numbers:
+        try:
+            candidates = [int(n) for n in numbers]
+            # BIG => 5-9, SMALL => 0-4
+            valid = [d for d in candidates if (side == "BIG") == (d >= 5)]
+            digit = valid[0] if valid else candidates[0]
+        except (TypeError, ValueError):
+            digit = None
+    if digit is None:
+        digit = 7 if side == "BIG" else 2  # fallback
+    return str(period).strip(), side, digit
 
 
 def latest_two_digits(rows):
@@ -218,31 +259,19 @@ def _weighted_rate(values, decay=0.94):
     return sum(v * w for v, w in zip(values, weights)) / sum(weights)
 
 
-def make_prediction(rows=None, next_issue=None, engine=None):
-    """Run a uniform random BIG/SMALL + digit prediction."""
-    active_engine = engine or prediction_engine
-    result = active_engine.predict(rows or [], str(next_issue or ""))
-    side, number = result.side, result.digit
-    if not 0 <= number <= 9 or (side == "BIG") != (number >= 5):
-        raise ValueError(f"Hybrid engine returned inconsistent prediction: {result!r}")
-    live_stats["math_predictions"] += 1
-    log.info("Prediction method=RANDOM issue=%s side=%s digit=%d", next_issue, side, number)
-    return side, number
-
-
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.effective_user or update.effective_user.id != ADMIN_ID:
         return
     try:
         await update.effective_message.reply_text(
-            "🎲 RANDOM PREDICTION REPORT\n\n"
+            "🎲 EXTERNAL API PREDICTION REPORT\n\n"
             f"REAL: {live_stats['real_win']} WIN / {live_stats['real_loss']} LOSS\n"
             f"DEMO: {live_stats['demo_win']} WIN / {live_stats['demo_loss']} LOSS\n"
-            f"Random predictions: {live_stats['math_predictions']}\n\n"
-            "Engine: Uniform random digit 0–9; BIG for 5–9, SMALL for 0–4. Outcomes are not guaranteed."
+            f"Predictions: {live_stats['math_predictions']}\n\n"
+            "Engine: External DEATHMARK API. Outcomes are not guaranteed."
         )
     except Exception as exc:
-        log.exception("Hybrid prediction stats failed")
+        log.exception("Prediction stats failed")
         await update.effective_message.reply_text(f"⚠️ Stats fetch failed: {exc}")
 
 
@@ -269,8 +298,8 @@ async def schedule_loop(app):
                 async with aiohttp.ClientSession() as session:
                     payload = await fetch_payload(session)
                 rows = rows_from(payload)
-                issue = prediction_issue(payload, rows)
-                if not issue:
+                expected_issue = prediction_issue(payload, rows)
+                if not expected_issue:
                     await app.bot.send_message(
                         ADMIN_ID,
                         "⚠️ API mein active issue aur valid last settled period dono nahi mile. Prediction skip hui."
@@ -278,7 +307,7 @@ async def schedule_loop(app):
                     active_session = False
                     await asyncio.sleep(3)
                     continue
-                if issue in seen_issues:
+                if expected_issue in seen_issues:
                     await app.bot.send_message(
                         ADMIN_ID,
                         "⚠️ Is live issue par prediction pehle hi process ho chuki hai."
@@ -286,7 +315,16 @@ async def schedule_loop(app):
                     active_session = False
                     await asyncio.sleep(3)
                     continue
-                side, digit = make_prediction(rows, issue, prediction_engine)
+                async with aiohttp.ClientSession() as pred_session:
+                    ext_issue, side, digit = await fetch_external_prediction(pred_session)
+                if ext_issue != expected_issue:
+                    log.warning(
+                        "External API period %s != expected %s; using API period",
+                        ext_issue, expected_issue
+                    )
+                issue = ext_issue
+                live_stats["math_predictions"] += 1
+                log.info("Prediction method=EXTERNAL_API issue=%s side=%s digit=%d", issue, side, digit)
                 if not destination_chat_ids:
                     await app.bot.send_message(
                         ADMIN_ID,
@@ -392,13 +430,16 @@ async def result_monitor(app):
                     async with aiohttp.ClientSession() as session:
                         next_payload = await fetch_payload(session)
                     next_rows = rows_from(next_payload)
-                    next_issue = prediction_issue(next_payload, next_rows)
-                    if next_issue and next_issue not in seen_issues:
-                        next_prediction = (next_issue, next_rows)
+                    expected_next = prediction_issue(next_payload, next_rows)
+                    if expected_next and expected_next not in seen_issues:
+                        next_prediction = expected_next
                         break
                 if next_prediction and active_session:
-                    next_issue, next_rows = next_prediction
-                    next_side, next_digit = make_prediction(next_rows, next_issue, prediction_engine)
+                    async with aiohttp.ClientSession() as pred_session:
+                        ext_issue, next_side, next_digit = await fetch_external_prediction(pred_session)
+                    next_issue = ext_issue
+                    live_stats["math_predictions"] += 1
+                    log.info("Follow-up prediction method=EXTERNAL_API issue=%s side=%s digit=%d", next_issue, next_side, next_digit)
                     sent_messages = []
                     for chat_id in sorted(destination_chat_ids):
                         sent = await app.bot.send_message(
@@ -428,23 +469,29 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
             async with aiohttp.ClientSession() as session:
                 payload = await fetch_payload(session)
             rows = rows_from(payload)
-            issue = prediction_issue(payload, rows)
-            if not issue:
+            expected_issue = prediction_issue(payload, rows)
+            if not expected_issue:
                 await context.bot.send_message(chat_id, "⚠️ Demo: active issue aur valid last settled period nahi mila; prediction skip hui.")
                 await asyncio.sleep(10)
                 continue
-            if issue in demo_seen_issues:
+            if expected_issue in demo_seen_issues:
                 await asyncio.sleep(5)
                 continue
 
+            async with aiohttp.ClientSession() as pred_session:
+                ext_issue, side, digit = await fetch_external_prediction(pred_session)
+            issue = ext_issue
+            if issue in demo_seen_issues:
+                await asyncio.sleep(5)
+                continue
             demo_seen_issues.add(issue)
-            side, digit = make_prediction(rows, issue, demo_engine)
+            live_stats["math_predictions"] += 1
+            log.info("Demo prediction method=EXTERNAL_API issue=%s side=%s digit=%d", issue, side, digit)
             sent = await context.bot.send_message(
                 chat_id,
                 premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-            log.info("Demo prediction sent: issue=%s method=random side=%s", issue, side)
 
             # Wait for this exact issue to appear in settled API history.
             while True:
