@@ -397,14 +397,6 @@ async def result_monitor(app):
                     except Exception as exc:
                         log.exception("Loss sticker failed in %s", msg["chat_id"])
                         await notify_admin(app, f"⚠️ Loss sticker failed in {msg['chat_id']}: {exc}")
-                    try:
-                        await app.bot.send_message(
-                            msg["chat_id"],
-                            f"❌ PERIOD {html.escape(pending['issue'][-3:])}: LOSS"
-                        )
-                    except Exception as exc:
-                        log.exception("Loss notice failed in %s", msg["chat_id"])
-                        await notify_admin(app, f"⚠️ Loss notice failed in {msg['chat_id']}: {exc}")
                 live_stats["real_loss"] += 1
                 log.info("LOSS %s", pending["issue"])
             resolution = prediction_engine.resolve(won, pending["issue"])
@@ -524,13 +516,6 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                     except Exception as exc:
                         log.exception("Demo loss sticker failed")
                         await context.bot.send_message(ADMIN_ID, f"⚠️ Demo loss sticker failed: {exc}")
-                    try:
-                        await context.bot.send_message(
-                            chat_id, f"❌ PERIOD {html.escape(issue[-3:])}: LOSS"
-                        )
-                    except Exception as exc:
-                        log.exception("Demo loss notice failed")
-                        await context.bot.send_message(ADMIN_ID, f"⚠️ Demo loss notice failed: {exc}")
                     live_stats["demo_loss"] += 1
                     log.info("DEMO LOSS issue=%s", issue)
                 if demo_resolution["cycle_closed"]:
