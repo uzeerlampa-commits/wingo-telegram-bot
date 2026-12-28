@@ -3,7 +3,6 @@ import logging
 import math
 import html
 import os
-from random_prediction_engine import RandomPredictionEngine
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -234,7 +233,25 @@ def premium_apk_caption(caption):
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "math_predictions": 0}
 
-prediction_engine = RandomPredictionEngine()
+
+class SimpleLevelTracker:
+    """Consecutive-loss counter. Cycle closes after 4 losses in a row."""
+
+    def __init__(self):
+        self.losses = 0
+
+    def resolve(self, won, issue):
+        self.losses = 0 if won else self.losses + 1
+        closed = self.losses >= 4
+        if closed:
+            self.losses = 0
+        return {"outcome": "WIN" if won else "LOSS", "cycle_closed": closed}
+
+    def abandon_pending(self):
+        self.losses = 0
+
+
+prediction_engine = SimpleLevelTracker()
 
 
 def _clamp(value, low=0.0, high=1.0):
@@ -372,10 +389,13 @@ async def result_monitor(app):
             else:
                 for msg in pending["messages"]:
                     try:
-                        await app.bot.delete_message(msg["chat_id"], msg["message_id"])
+                        await app.bot.send_message(
+                            msg["chat_id"],
+                            f"❌ PERIOD {html.escape(pending['issue'][-3:])}: LOSS"
+                        )
                     except Exception as exc:
-                        log.exception("Delete failed in %s", msg["chat_id"])
-                        await notify_admin(app, f"⚠️ Delete failed in {msg['chat_id']}: {exc}")
+                        log.exception("Loss notice failed in %s", msg["chat_id"])
+                        await notify_admin(app, f"⚠️ Loss notice failed in {msg['chat_id']}: {exc}")
                 live_stats["real_loss"] += 1
                 log.info("LOSS %s", pending["issue"])
             resolution = prediction_engine.resolve(won, pending["issue"])
@@ -433,7 +453,7 @@ async def result_monitor(app):
 async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
     demo_wins = 0
     demo_seen_issues = set()
-    demo_engine = RandomPredictionEngine()
+    demo_engine = SimpleLevelTracker()
     while True:
         try:
             async with aiohttp.ClientSession() as session:
@@ -491,10 +511,12 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                     log.info("DEMO WIN issue=%s (%d/5)", issue, demo_wins)
                 else:
                     try:
-                        await context.bot.delete_message(chat_id, sent.message_id)
+                        await context.bot.send_message(
+                            chat_id, f"❌ PERIOD {html.escape(issue[-3:])}: LOSS"
+                        )
                     except Exception as exc:
-                        log.exception("Demo delete failed")
-                        await context.bot.send_message(ADMIN_ID, f"⚠️ Demo delete failed: {exc}")
+                        log.exception("Demo loss notice failed")
+                        await context.bot.send_message(ADMIN_ID, f"⚠️ Demo loss notice failed: {exc}")
                     live_stats["demo_loss"] += 1
                     log.info("DEMO LOSS issue=%s", issue)
                 if demo_resolution["cycle_closed"]:
