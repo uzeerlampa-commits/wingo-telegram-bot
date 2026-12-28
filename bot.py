@@ -25,10 +25,12 @@ PREDICTION_API_URL = os.getenv(
     "https://sxmpromaxh11.ai.studio/api/analyze?interval=1m&key=DXDX-7B9A42-C2EE28-C3CB54",
 )
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6574431448"))
-WIN_STICKER = "CAACAgUAAxkBAAEJkg9rIZFtHq57Wdr7z-T1u-mzmEOxIwACShgAAoDd6VaX7VD3ytuFdz0E"
+WIN_STICKER = os.getenv(
+    "WIN_STICKER",
+    "CAACAgUAAxkBAAEJkg9rIZFtHq57Wdr7z-T1u-mzmEOxIwACShgAAoDd6VaX7VD3ytuFdz0E",
+)
 SCHEDULE = [(8, 30), (11, 0), (15, 0), (19, 0), (22, 0)]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-# HTTPX logs full Telegram API URLs (which contain the bot token); suppress them.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("wingo")
@@ -42,7 +44,7 @@ pending = None
 last_schedule_key = None
 seen_issues = set()
 demo_tasks = {}
-connected_channels = {}  # chat_id -> title
+connected_channels = {}
 
 
 def rows_from(payload):
@@ -68,8 +70,6 @@ async def fetch_payload(session):
         "Accept": "application/json, text/plain, */*",
         "Referer": "https://draw.ar-lottery01.com/",
     }
-    # The endpoint defaults to a short page (often only 10 records). Fetch
-    # pages explicitly so the 100-term calculation has 100 settled digits.
     merged = []
     seen = set()
     first_payload = None
@@ -102,7 +102,7 @@ async def fetch_payload(session):
     data = first_payload.setdefault("data", {})
     if isinstance(data, dict):
         data["list"] = merged
-    log.info("History loaded: %d unique settled rows for 10-term formula (requested pageSize=100)", len(merged))
+    log.info("History loaded: %d unique settled rows", len(merged))
     return first_payload
 
 
@@ -128,18 +128,16 @@ async def fetch_external_prediction(session):
     side = str(side).strip().upper()
     if side not in ("BIG", "SMALL"):
         raise ValueError(f"Invalid prediction side: {side!r}")
-    # Pick a digit from the returned number list that matches the side.
     digit = None
     if isinstance(numbers, list) and numbers:
         try:
             candidates = [int(n) for n in numbers]
-            # BIG => 5-9, SMALL => 0-4
             valid = [d for d in candidates if (side == "BIG") == (d >= 5)]
             digit = valid[0] if valid else candidates[0]
         except (TypeError, ValueError):
             digit = None
     if digit is None:
-        digit = 7 if side == "BIG" else 2  # fallback
+        digit = 7 if side == "BIG" else 2
     return str(period).strip(), side, digit
 
 
@@ -152,7 +150,6 @@ def latest_two_digits(rows):
 
 
 def current_issue(payload):
-    """Return the API's active/current issue when supplied."""
     data = payload.get("data") or {}
     candidates = [
         data.get("currentIssue"),
@@ -175,7 +172,6 @@ def current_issue(payload):
 
 
 def prediction_issue(payload, rows):
-    """Use active issue; otherwise predict the next issue after newest settled history."""
     active = current_issue(payload)
     if active:
         return active
@@ -186,7 +182,6 @@ def prediction_issue(payload, rows):
     if not digits.isdigit():
         log.warning("Cannot increment non-numeric settled issue: %r", settled)
         return None
-    # Preserve the full issue format (e.g. ...244 -> ...245).
     return str(int(digits) + 1).zfill(len(digits))
 
 
@@ -212,7 +207,6 @@ def tg_emoji(emoji_id, fallback="✨"):
 
 
 def premium_prediction_message(issue, side, digit=None, demo=False):
-    # Premium custom-emoji layout modeled on the user's KHELV WIN example.
     e = lambda i, fallback="✨": tg_emoji(PREMIUM_EMOJI_IDS[i], fallback)
     number = str(digit) if digit is not None else "-"
     return (
@@ -226,8 +220,6 @@ def premium_prediction_message(issue, side, digit=None, demo=False):
 
 
 def premium_apk_caption(caption):
-    # Keep the admin's original caption and decorate it with the supplied
-    # Telegram custom emoji IDs. HTML escaping protects arbitrary caption text.
     safe_caption = html.escape(caption.strip()) if caption and caption.strip() else (
         "<b>KHELV WIN — PREMIUM APK</b>\n"
         "🎉 5 verified wins reached. Session complete!"
@@ -239,9 +231,6 @@ def premium_apk_caption(caption):
     return f"{top}\n{safe_caption}\n{bottom}"
 
 
-
-# Multi-method mathematical engine: probability, statistics, Bayesian smoothing,
-# Markov transitions, recency weighting, entropy, modular arithmetic and trigonometry.
 live_stats = {"real_win": 0, "real_loss": 0, "demo_win": 0, "demo_loss": 0,
               "math_predictions": 0}
 
@@ -271,9 +260,15 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Engine: External DEATHMARK API. Outcomes are not guaranteed."
         )
     except Exception as exc:
-        log.exception("Prediction stats failed")
+        log.exception("Stats failed")
         await update.effective_message.reply_text(f"⚠️ Stats fetch failed: {exc}")
 
+
+async def notify_admin(app, text):
+    try:
+        await app.bot.send_message(ADMIN_ID, text)
+    except Exception:
+        log.exception("Unable to notify admin")
 
 
 async def schedule_loop(app):
@@ -284,8 +279,6 @@ async def schedule_loop(app):
         for hour, minute in SCHEDULE:
             run_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             key = f"{now.date()}-{hour:02d}:{minute:02d}"
-            # Catch a missed slot after a short restart, but never send a stale
-            # prediction hours late. The scheduler checks every 3 seconds.
             if run_at <= now < run_at + timedelta(minutes=5) and key != last_schedule_key:
                 due_slots.append((run_at, key))
         if due_slots:
@@ -300,44 +293,27 @@ async def schedule_loop(app):
                 rows = rows_from(payload)
                 expected_issue = prediction_issue(payload, rows)
                 if not expected_issue:
-                    await app.bot.send_message(
-                        ADMIN_ID,
-                        "⚠️ API mein active issue aur valid last settled period dono nahi mile. Prediction skip hui."
-                    )
+                    await notify_admin(app, "⚠️ API mein active issue nahi mila. Prediction skip.")
                     active_session = False
                     await asyncio.sleep(3)
                     continue
                 if expected_issue in seen_issues:
-                    await app.bot.send_message(
-                        ADMIN_ID,
-                        "⚠️ Is live issue par prediction pehle hi process ho chuki hai."
-                    )
+                    await notify_admin(app, "⚠️ Is issue par prediction pehle process ho chuki hai.")
                     active_session = False
                     await asyncio.sleep(3)
                     continue
                 async with aiohttp.ClientSession() as pred_session:
                     ext_issue, side, digit = await fetch_external_prediction(pred_session)
                 if ext_issue != expected_issue:
-                    log.warning(
-                        "External API period %s != expected %s; using API period",
-                        ext_issue, expected_issue
-                    )
+                    log.warning("External period %s != expected %s; using external", ext_issue, expected_issue)
                 issue = ext_issue
                 live_stats["math_predictions"] += 1
                 log.info("Prediction method=EXTERNAL_API issue=%s side=%s digit=%d", issue, side, digit)
                 if not destination_chat_ids:
-                    await app.bot.send_message(
-                        ADMIN_ID,
-                        "⚠️ Prediction group/channel connect nahi hai. Bot ko target group/channel mein add karo."
-                    )
+                    await notify_admin(app, "⚠️ Koi channel connect nahi hai.")
                     active_session = False
                     await asyncio.sleep(3)
                     continue
-                latest_history_issue = issue_of(rows[0]) if rows else "unknown"
-                log.info(
-                    "Scheduled slot=%s IST issue=%s latest_history_issue=%s",
-                    run_at.strftime("%H:%M"), issue, latest_history_issue
-                )
                 sent_messages = []
                 for chat_id in sorted(destination_chat_ids):
                     sent = await app.bot.send_message(
@@ -347,20 +323,11 @@ async def schedule_loop(app):
                     sent_messages.append({"chat_id": chat_id, "message_id": sent.message_id})
                 pending = {"issue": issue, "side": side, "messages": sent_messages}
                 seen_issues.add(issue)
-                log.info(
-                    "Prediction sent: slot=%s issue=%s side=%s",
-                    run_at.strftime("%H:%M"), issue, side
-                )
+                log.info("Prediction sent: slot=%s issue=%s side=%s", run_at.strftime("%H:%M"), issue, side)
             except Exception:
                 log.exception("Scheduled prediction failed")
                 active_session = False
-                try:
-                    await app.bot.send_message(
-                        ADMIN_ID,
-                        "⚠️ Scheduled prediction failed. Logs check karo; is slot ki prediction skip hui."
-                    )
-                except Exception:
-                    log.exception("Unable to notify admin about scheduled failure")
+                await notify_admin(app, "⚠️ Scheduled prediction failed. Logs check karo.")
         await asyncio.sleep(3)
 
 
@@ -374,26 +341,41 @@ async def result_monitor(app):
             async with aiohttp.ClientSession() as session:
                 payload = await fetch_payload(session)
             rows = rows_from(payload)
+            latest_issue = issue_of(rows[0]) if rows else "none"
             target = next((row for row in rows if issue_of(row) == pending["issue"]), None)
             if target is None:
+                log.info(
+                    "Waiting for issue=%s; latest history issue=%s (rows=%d)",
+                    pending["issue"], latest_issue, len(rows)
+                )
                 continue
             digit = result_digit(target)
             if digit is None:
+                log.warning("Issue=%s found but result digit missing: %r", pending["issue"], target)
                 continue
             actual = "BIG" if digit >= 5 else "SMALL"
             won = actual == pending["side"]
+            log.info(
+                "RESOLVED issue=%s digit=%s actual=%s predicted=%s won=%s",
+                pending["issue"], digit, actual, pending["side"], won
+            )
             if won:
                 wins += 1
-                for target in pending["messages"]:
-                    await app.bot.send_sticker(target["chat_id"], WIN_STICKER)
+                for msg in pending["messages"]:
+                    try:
+                        await app.bot.send_sticker(msg["chat_id"], WIN_STICKER)
+                    except Exception as exc:
+                        log.exception("Sticker send failed in %s", msg["chat_id"])
+                        await notify_admin(app, f"⚠️ Sticker send failed in {msg['chat_id']}: {exc}")
                 live_stats["real_win"] += 1
                 log.info("WIN %s (%d/5)", pending["issue"], wins)
             else:
-                for target in pending["messages"]:
+                for msg in pending["messages"]:
                     try:
-                        await app.bot.delete_message(target["chat_id"], target["message_id"])
-                    except Exception:
-                        log.exception("Unable to delete losing prediction in %s", target["chat_id"])
+                        await app.bot.delete_message(msg["chat_id"], msg["message_id"])
+                    except Exception as exc:
+                        log.exception("Delete failed in %s", msg["chat_id"])
+                        await notify_admin(app, f"⚠️ Delete failed in {msg['chat_id']}: {exc}")
                 live_stats["real_loss"] += 1
                 log.info("LOSS %s", pending["issue"])
             resolution = prediction_engine.resolve(won, pending["issue"])
@@ -401,10 +383,7 @@ async def result_monitor(app):
             pending = None
             if resolution["cycle_closed"]:
                 active_session = False
-                await app.bot.send_message(
-                    ADMIN_ID,
-                    "⛔ Real session cycle closed: Level 4 loss. The next scheduled session will start again at Level 1."
-                )
+                await notify_admin(app, "⛔ Real session cycle closed: Level 4 loss.")
                 log.info("REAL CYCLE CLOSED after Level 4 loss")
             elif wins >= 5:
                 active_session = False
@@ -415,15 +394,10 @@ async def result_monitor(app):
                             caption=premium_apk_caption(apk_caption),
                             parse_mode="HTML"
                         )
-                    await app.bot.send_message(ADMIN_ID, "✅ 5 wins reached. APK broadcast sent; this session is closed.")
+                    await notify_admin(app, "✅ 5 wins reached. APK broadcast sent; session closed.")
                 else:
-                    await app.bot.send_message(
-                        ADMIN_ID,
-                        "✅ 5 wins reached. Session closed. Connect a channel and send the APK document to enable broadcast."
-                    )
+                    await notify_admin(app, "✅ 5 wins reached. Session closed. APK/channel missing.")
             else:
-                # Keep the REAL session running: issue one fresh prediction
-                # for each new period until five verified wins are reached.
                 next_prediction = None
                 for _ in range(12):
                     await asyncio.sleep(5)
@@ -439,7 +413,7 @@ async def result_monitor(app):
                         ext_issue, next_side, next_digit = await fetch_external_prediction(pred_session)
                     next_issue = ext_issue
                     live_stats["math_predictions"] += 1
-                    log.info("Follow-up prediction method=EXTERNAL_API issue=%s side=%s digit=%d", next_issue, next_side, next_digit)
+                    log.info("Follow-up method=EXTERNAL_API issue=%s side=%s digit=%d", next_issue, next_side, next_digit)
                     sent_messages = []
                     for chat_id in sorted(destination_chat_ids):
                         sent = await app.bot.send_message(
@@ -449,18 +423,14 @@ async def result_monitor(app):
                         sent_messages.append({"chat_id": chat_id, "message_id": sent.message_id})
                     pending = {"issue": next_issue, "side": next_side, "messages": sent_messages}
                     seen_issues.add(next_issue)
-                    log.info(
-                        "Follow-up prediction sent: issue=%s side=%s session_wins=%d/5",
-                        next_issue, next_side, wins
-                    )
+                    log.info("Follow-up sent: issue=%s side=%s wins=%d/5", next_issue, next_side, wins)
                 elif active_session:
-                    log.warning("No fresh issue became available for the next session prediction")
+                    log.warning("No fresh issue for follow-up prediction")
         except Exception:
             log.exception("Result monitoring failed")
 
 
 async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
-    """Run an independent demo session; five demo wins send the saved APK."""
     demo_wins = 0
     demo_seen_issues = set()
     demo_engine = RandomPredictionEngine()
@@ -471,13 +441,12 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
             rows = rows_from(payload)
             expected_issue = prediction_issue(payload, rows)
             if not expected_issue:
-                await context.bot.send_message(chat_id, "⚠️ Demo: active issue aur valid last settled period nahi mila; prediction skip hui.")
+                await context.bot.send_message(chat_id, "⚠️ Demo: active issue nahi mila.")
                 await asyncio.sleep(10)
                 continue
             if expected_issue in demo_seen_issues:
                 await asyncio.sleep(5)
                 continue
-
             async with aiohttp.ClientSession() as pred_session:
                 ext_issue, side, digit = await fetch_external_prediction(pred_session)
             issue = ext_issue
@@ -486,49 +455,50 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                 continue
             demo_seen_issues.add(issue)
             live_stats["math_predictions"] += 1
-            log.info("Demo prediction method=EXTERNAL_API issue=%s side=%s digit=%d", issue, side, digit)
+            log.info("Demo method=EXTERNAL_API issue=%s side=%s digit=%d", issue, side, digit)
             sent = await context.bot.send_message(
-                chat_id,
-                premium_prediction_message(issue, side, digit, demo=True),
+                chat_id, premium_prediction_message(issue, side, digit, demo=True),
                 parse_mode="HTML"
             )
-
-            # Wait for this exact issue to appear in settled API history.
             while True:
                 await asyncio.sleep(10)
                 async with aiohttp.ClientSession() as session:
                     settled_payload = await fetch_payload(session)
                 settled_rows = rows_from(settled_payload)
-                target = next(
-                    (row for row in settled_rows if issue_of(row) == issue),
-                    None
-                )
+                latest_issue = issue_of(settled_rows[0]) if settled_rows else "none"
+                target = next((row for row in settled_rows if issue_of(row) == issue), None)
                 if target is None:
+                    log.info("Demo waiting issue=%s latest=%s", issue, latest_issue)
                     continue
-
                 actual_digit = result_digit(target)
                 if actual_digit is None:
+                    log.warning("Demo issue=%s found but digit missing", issue)
                     continue
                 actual_side = "BIG" if actual_digit >= 5 else "SMALL"
                 demo_resolution = demo_engine.resolve(actual_side == side, issue)
+                log.info(
+                    "DEMO RESOLVED issue=%s digit=%s actual=%s predicted=%s won=%s",
+                    issue, actual_digit, actual_side, side, actual_side == side
+                )
                 if actual_side == side:
                     demo_wins += 1
                     live_stats["demo_win"] += 1
-                    await context.bot.send_sticker(chat_id, WIN_STICKER)
-                    log.info("DEMO WIN issue=%s predicted=%s actual=%s reset_level=%d (%d/5)", issue, side, actual_side, demo_resolution["next_level"], demo_wins)
+                    try:
+                        await context.bot.send_sticker(chat_id, WIN_STICKER)
+                    except Exception as exc:
+                        log.exception("Demo sticker failed")
+                        await context.bot.send_message(ADMIN_ID, f"⚠️ Demo sticker failed: {exc}")
+                    log.info("DEMO WIN issue=%s (%d/5)", issue, demo_wins)
                 else:
                     try:
                         await context.bot.delete_message(chat_id, sent.message_id)
-                    except Exception:
-                        log.exception("Unable to delete demo losing prediction")
+                    except Exception as exc:
+                        log.exception("Demo delete failed")
+                        await context.bot.send_message(ADMIN_ID, f"⚠️ Demo delete failed: {exc}")
                     live_stats["demo_loss"] += 1
-                    log.info("DEMO LOSS issue=%s predicted=%s actual=%s next_level=%d (%d/5)", issue, side, actual_side, demo_resolution["next_level"], demo_wins)
+                    log.info("DEMO LOSS issue=%s", issue)
                 if demo_resolution["cycle_closed"]:
-                    await context.bot.send_message(
-                        chat_id,
-                        "⛔ Demo cycle closed: Level 4 loss. Start a new demo session to begin again at Level 1."
-                    )
-                    log.info("DEMO CYCLE CLOSED after Level 4 loss")
+                    await context.bot.send_message(chat_id, "⛔ Demo cycle closed: Level 4 loss.")
                     return
                 if demo_wins >= 5:
                     if apk_file_id:
@@ -537,28 +507,22 @@ async def demo_loop(context: ContextTypes.DEFAULT_TYPE, chat_id: int):
                             caption=premium_apk_caption(apk_caption),
                             parse_mode="HTML"
                         )
-                        await context.bot.send_message(
-                            ADMIN_ID, "✅ DEMO: 5 wins reached. APK sent; demo session closed."
-                        )
+                        await context.bot.send_message(ADMIN_ID, "✅ DEMO: 5 wins, APK sent.")
                     else:
-                        await context.bot.send_message(
-                            ADMIN_ID, "✅ DEMO: 5 wins reached, but no APK is saved. Send the APK document to the bot, then start Demo again."
-                        )
-                    log.info("DEMO SESSION CLOSED after 5 wins")
+                        await context.bot.send_message(ADMIN_ID, "✅ DEMO: 5 wins, but no APK saved.")
                     return
                 break
-
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("Demo prediction/result check failed")
+            log.exception("Demo failed")
             await asyncio.sleep(10)
 
 
 async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not query.from_user or query.from_user.id != ADMIN_ID:
-        await query.answer("Only bot admin can control demo.", show_alert=True)
+        await query.answer("Only admin can control demo.", show_alert=True)
         return
     await query.answer()
     parts = query.data.split(":")
@@ -572,17 +536,17 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text("⚠️ Invalid channel ID.")
         return
     if chat_id not in connected_channels:
-        await query.message.reply_text("⚠️ Ye channel connected list mein nahi hai. Bot ko channel mein admin add karo.")
+        await query.message.reply_text("⚠️ Channel connected nahi hai.")
         return
     if action == "demo_start":
         task = demo_tasks.get(chat_id)
         if task and not task.done():
-            await query.message.reply_text("🧪 Is channel mein Demo already running.")
+            await query.message.reply_text("🧪 Demo already running.")
             return
         task = context.application.create_task(demo_loop(context, chat_id))
         demo_tasks[chat_id] = task
         await query.message.reply_text(
-            f"▶️ Demo started in {connected_channels[chat_id]}. Separate 5-win counter; 5 verified wins par saved APK isi channel mein send hogi.",
+            f"▶️ Demo started in {connected_channels[chat_id]}.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop Demo", callback_data=f"demo_stop:{chat_id}")]])
         )
     elif action == "demo_stop":
@@ -591,7 +555,7 @@ async def demo_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             task.cancel()
             await query.message.reply_text(f"⏹ Demo stopped in {connected_channels[chat_id]}.")
         else:
-            await query.message.reply_text("ℹ️ Is channel mein Demo running nahi hai.")
+            await query.message.reply_text("ℹ️ Demo running nahi hai.")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -608,8 +572,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                      InlineKeyboardButton("⏹ Stop", callback_data=f"demo_stop:{chat_id}")])
     await update.effective_message.reply_text(
         "KHELV WIN — Channel Control\n\n"
-        "Connected channels neeche list mein hain. Jis channel ke naam ke Demo button ko tap karoge, demo usi channel mein chalega. "
-        "Har channel ka alag 5-win demo counter hai. 5 verified wins par saved APK usi channel mein send hogi.\n\n"
+        "Connected channels neeche hain. Demo button tap karo us channel mein demo chalega.\n"
         "APK save karne ke liye yahin APK document bhejo. Bot ko har channel mein admin permissions ke saath add karo.",
         reply_markup=InlineKeyboardMarkup(rows),
     )
@@ -624,10 +587,7 @@ async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if status in ("member", "administrator"):
         destination_chat_ids.add(change.chat.id)
         connected_channels[change.chat.id] = change.chat.title or str(change.chat.id)
-        await context.bot.send_message(
-            ADMIN_ID,
-            f"✅ Prediction destination connected: {change.chat.title} ({change.chat.type})"
-        )
+        await context.bot.send_message(ADMIN_ID, f"✅ Connected: {change.chat.title} ({change.chat.type})")
     elif status in ("left", "kicked"):
         connected_channels.pop(change.chat.id, None)
         task = demo_tasks.pop(change.chat.id, None)
@@ -645,11 +605,10 @@ async def save_apk(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     apk_file_id = doc.file_id
     apk_caption = update.effective_message.caption or ""
-    await update.effective_message.reply_text("✅ APK saved for the next 5-win session broadcast.")
+    await update.effective_message.reply_text("✅ APK saved.")
 
 
 async def post_init(app):
-    # Discard an unresolved in-memory prediction after restart.
     prediction_engine.abandon_pending()
     asyncio.create_task(schedule_loop(app))
     asyncio.create_task(result_monitor(app))
